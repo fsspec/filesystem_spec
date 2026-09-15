@@ -23,6 +23,8 @@ Enhancements
   costs that many serialized round trips; on filesystems with their own
   ``cat_ranges`` (all async ones) the runs are requested together through it
   (#1960)
+- Add ``MountFileSystem`` (protocol ``mount``), which presents several
+  filesystems as a single tree, each mounted at its own directory (#1994)
 
 Fixes
 
