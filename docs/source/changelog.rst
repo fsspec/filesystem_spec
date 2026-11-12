@@ -64,6 +64,8 @@ Fixes
   an archive with members.
 
 - Raise ``IsADirectoryError`` when opening an explicit ZIP directory entry.
+- Document protocol-keyed storage options for chained URLs in the opening APIs
+  (#1573).
 
 - Escape reserved URL characters in Jupyter filesystem paths so filenames
   containing ``#``, ``?`` or percent escapes are read and changed literally.
