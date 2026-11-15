@@ -45,6 +45,8 @@ Fixes
 - Allow listing cache items and values with bounded LRU caching (#2419).
 - Read committed FTP files at their original paths inside transactions (#2463).
 - Raise ``FileExistsError`` when ``FTPFileSystem.makedirs`` targets an existing file, even with ``exist_ok=True``.
+- Reject ``DirFileSystem`` paths that climb above the root with ``os.sep``
+  separators (``..\secret`` on Windows) when wrapping ``LocalFileSystem``.
 
 - Remove custom request headers on cross-origin HTTP redirects to avoid forwarding credentials to another host (#2206).
 

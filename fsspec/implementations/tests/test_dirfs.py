@@ -160,6 +160,15 @@ def test_join_rejects_escape_local(tmp_path, path):
         dirfs._join(path)
 
 
+@pytest.mark.parametrize("path", ["../", "../secret", "foo/../../secret"])
+def test_join_rejects_escape_local_os_sep(tmp_path, path):
+    # LocalFileSystem also splits on os.sep, so on Windows "..\secret"
+    # (e.g. str(Path("..") / "secret")) must be rejected as well
+    dirfs = DirFileSystem(str(tmp_path), LocalFileSystem())
+    with pytest.raises(ValueError, match="escapes"):
+        dirfs._join(path.replace("/", os.sep))
+
+
 def _wrap_local(wrapper, tmp_path):
     from fsspec.implementations.cached import (
         CachingFileSystem,
