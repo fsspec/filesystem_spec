@@ -63,6 +63,9 @@ Fixes
 - Leave out passwords in nested options such as ``target_options`` when
   serializing with ``include_password=False``.
 
+- Pass ``share_access`` to SMB files opened with ``autocommit=False`` or
+  inside a transaction.
+
 - Honor the per-file ``cache_type`` option when opening FTP files.
 
 - Close internally opened TAR archive files and compression wrappers on explicit
