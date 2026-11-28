@@ -657,3 +657,61 @@ def test_with_cache(server, sync):
     with fs1.open(fn, "rb") as f:
         out = f.read()
     assert out == fs1.cat(fn)
+
+
+# --- range reads that come back short ---------------------------------------
+# Faults are driven by request headers, see HTTPTestHandler._serve_fault. The
+# async HTTPFileSystem already notices a 416 for a range inside the file and a
+# 206 whose body is shorter than the range (http.py::async_fetch_range); the
+# sync file used to pass both on as if they were the data that was asked for.
+
+_RANGE_HEADERS = {"give_length": "true", "head_ok": "true", "use_206": "true"}
+
+
+def _range_fs(fault_headers=None):
+    return fsspec.filesystem(
+        "http",
+        headers=dict(_RANGE_HEADERS, **(fault_headers or {})),
+        skip_instance_cache=True,
+    )
+
+
+def test_range_read_gets_the_whole_block(server, sync, reset_faults):
+    fs = _range_fs()
+    with fs.open(server.realfile) as f:
+        assert f.read() == data
+    with fs.open(server.realfile) as f:
+        assert f.read(1000) == data[:1000]
+
+
+def test_range_416_inside_file_is_not_eof(server, sync, reset_faults):
+    # answering b"" here silently truncates the read to nothing
+    fs = _range_fs({"fail_status": "416"})
+    with fs.open(server.realfile) as f:
+        with pytest.raises(ValueError, match="unsatisfiable"):
+            f.read(len(data))
+
+
+def test_range_416_outside_file_is_eof(server, sync, reset_faults, monkeypatch):
+    # a range past the end of the file is EOF, so that answer is kept
+    fs = _range_fs()
+    with fs.open(server.realfile) as f:
+
+        class Unsatisfiable:
+            status_code = 416
+            headers = {}
+            content = b""
+
+        monkeypatch.setattr(fs.session, "get", lambda *a, **kw: Unsatisfiable())
+        assert f._fetch_range(f.size, f.size + 10) == b""
+        with pytest.raises(ValueError, match="unsatisfiable"):
+            f._fetch_range(0, 10)
+
+
+def test_range_short_206_body_is_detected(server, sync, reset_faults):
+    # the headers are self-consistent, so only the length of the body shows
+    # that the block is short
+    fs = _range_fs({"short_body": "true"})
+    with fs.open(server.realfile) as f:
+        with pytest.raises(ValueError, match="expected"):
+            f.read(len(data))

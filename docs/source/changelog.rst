@@ -20,6 +20,10 @@ Enhancements
 
 Fixes
 
+- Detect a 416 for a range inside the file and a 206 body shorter than the
+  requested range in the synchronous HTTP backend, instead of passing the
+  truncated block on as the data that was asked for.
+
 - Honor ``exist_ok=False`` in Arrow-backed ``makedirs`` operations (#2415).
 - Accept caller-owned file-like destinations in asynchronous reference downloads.
 - Persist cache entry removal so a partial refill after eviction does not reuse stale block metadata.
