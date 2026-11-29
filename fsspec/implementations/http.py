@@ -245,10 +245,15 @@ class HTTPFileSystem(AsyncFileSystem):
         self.client_kwargs = client_kwargs or {}
         # aiohttp attaches a session's default auth to every request, so it
         # also authenticates the request following a redirect to another
-        # origin; keep basic auth out of the session and send it per request
+        # origin; keep basic auth out of the session and send it per request.
+        # With base_url set, aiohttp already limits the session auth to that
+        # origin, which a per-request auth would not be, so leave it alone.
         client_auth = self.client_kwargs.get("auth")
         self._client_auth = (
-            client_auth if isinstance(client_auth, aiohttp.BasicAuth) else None
+            client_auth
+            if isinstance(client_auth, aiohttp.BasicAuth)
+            and not self.client_kwargs.get("base_url")
+            else None
         )
         self.get_client = get_client
         self.encoded = encoded
@@ -320,7 +325,8 @@ class HTTPFileSystem(AsyncFileSystem):
         aiohttp drops a request's own ``auth`` when a redirect changes origin,
         unlike the session default it re-applies there. Credentials given for
         the call or encoded in the URL still win, and aiohttp rejects ``auth``
-        next to either of them.
+        next to either of them. Does nothing when ``base_url`` keeps the
+        session auth scoped to one origin already.
         """
         if self._client_auth is None or "auth" in kw:
             return

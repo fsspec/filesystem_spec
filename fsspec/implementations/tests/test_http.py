@@ -800,6 +800,25 @@ def test_client_auth_yields_to_call_credentials(server):
     assert url_headers["authorization"] == other.encode()
 
 
+def test_client_auth_stays_scoped_to_base_url(server):
+    # aiohttp only sends a session's auth to the base_url origin, so leave it
+    # on the session rather than widening it to every requested origin
+    auth = aiohttp.BasicAuth("user", "pass")
+    other_origin = server.address.replace("127.0.0.1", "localhost", 1)
+    fs = fsspec.filesystem(
+        "http", client_kwargs={"base_url": server.address + "/", "auth": auth}
+    )
+
+    headers = json.loads(fs.cat_file(server.address + "/cross-origin-target"))
+    assert headers["authorization"] == auth.encode()
+
+    headers = json.loads(fs.cat_file(other_origin + "/cross-origin-target"))
+    assert "authorization" not in headers
+
+    headers = json.loads(fs.cat_file(server.address + "/redirect-cross-origin"))
+    assert "authorization" not in headers
+
+
 @pytest.mark.parametrize("method", ["POST", "PUT"])
 def test_put_file(server, tmp_path, method, reset_files):
     src_file = tmp_path / "file_1"
