@@ -781,6 +781,14 @@ class HTTPFile(AbstractBufferedFile):
         logger.debug("%s : %s", self.url, headers["Range"])
         r = self.session.get(self.fs.encode_url(self.url), headers=headers, **kwargs)
         if r.status_code == 416:
+            if self.size is not None and start < self.size:
+                # a 416 for a range inside the file is not the end of the
+                # file: answering b"" here serves truncated data, see
+                # https://github.com/fsspec/filesystem_spec/issues/1895
+                raise ValueError(
+                    f"{headers['Range']} of {self.url} reported unsatisfiable, "
+                    f"but the file has {self.size} bytes"
+                )
             # range request outside file
             return b""
         r.raise_for_status()
@@ -792,6 +800,15 @@ class HTTPFile(AbstractBufferedFile):
         if response_is_requested_range(r.status_code, r.headers, start, end):
             # partial content, as expected
             out = r.content
+            expected = None if self.size is None else min(end, self.size) - start
+            if expected is not None and len(out) < expected:
+                # the headers are self-consistent, so only the length of the
+                # body shows that the block is short and must not be cached
+                # as if it were the whole range
+                raise ValueError(
+                    f"{headers['Range']} of {self.url} returned {len(out)} "
+                    f"bytes, expected {expected}"
+                )
         elif start > 0:
             raise ValueError(
                 "The HTTP server doesn't appear to support range requests. "
