@@ -655,9 +655,8 @@ class WholeFileCacheFileSystem(CachingFileSystem):
 
     def open_many(self, open_files, **kwargs):
         paths = [of.path for of in open_files]
-        if "r" in open_files.mode:
-            self._mkcache()
-        else:
+        self._mkcache()
+        if "r" not in open_files.mode:
             return [
                 LocalTempFile(
                     self.fs,
