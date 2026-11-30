@@ -35,18 +35,45 @@ if TYPE_CHECKING:
 logger = logging.getLogger("fsspec.cached")
 
 
+def _validate_storage_mode(mode):
+    # config files and environment variables can't express octal ints, so
+    # accept strings such as "0o700"
+    if isinstance(mode, str):
+        try:
+            mode = int(mode, 0)
+        except ValueError:
+            raise ValueError(
+                f"cache_storage_mode must be a mode such as 0o700, got {mode!r}"
+            ) from None
+    if isinstance(mode, bool) or not isinstance(mode, int):
+        raise TypeError(
+            f"cache_storage_mode must be an int such as 0o700, got {mode!r}"
+        )
+    if not 0 <= mode <= 0o7777 or mode & stat.S_IRWXU != stat.S_IRWXU:
+        raise ValueError(
+            "cache_storage_mode must grant the owner rwx, such as 0o700, "
+            f"got {mode!r} ({oct(mode)})"
+        )
+    return mode
+
+
 def _enforce_storage_mode(path, mode):
     if not hasattr(os, "geteuid"):
         return
     check_path = os.fspath(path).rstrip(os.sep) or os.sep
-    try:
-        dir_fd = os.open(check_path, os.O_RDONLY | os.O_NOFOLLOW | os.O_DIRECTORY)
-    except OSError as exc:
-        if os.path.islink(check_path):
+    flags = os.O_RDONLY | os.O_DIRECTORY
+    link_stat = os.lstat(check_path)
+    if stat.S_ISLNK(link_stat.st_mode):
+        # a link the user made (e.g. to a local SSD) is fine, one planted by
+        # another user is not; the target is checked through the fd below
+        if link_stat.st_uid != os.geteuid():
             raise PermissionError(
-                f"Cache storage directory must not be a symlink: {path!r}"
-            ) from exc
-        raise
+                f"Cache storage symlink {path!r} is owned by uid "
+                f"{link_stat.st_uid}, expected {os.geteuid()}"
+            )
+    else:
+        flags |= os.O_NOFOLLOW
+    dir_fd = os.open(check_path, flags)
     try:
         dir_stat = os.fstat(dir_fd)
         if dir_stat.st_uid != os.geteuid():
@@ -201,15 +228,18 @@ class CachingFileSystem(ChainedFileSystem):
         cache_mapper: AbstractCacheMapper (optional)
             The object use to map from original filenames to cached filenames.
             Only one of this and ``same_names`` should be specified.
-        cache_storage_mode: int (optional)
+        cache_storage_mode: int or str (optional)
             Permission mode used for the writable cache storage directory,
             e.g. ``0o700``. The default of ``None`` leaves the directory at
             the system default (governed by the umask), which is the existing
             behaviour. Pass an octal mode such as ``0o700`` to keep the cache
             directory, and so the cached data files within it, readable by the
-            owner only. On POSIX, if the directory already exists, it must be
-            a real directory owned by the current user and any permissions
-            wider than ``cache_storage_mode`` are tightened.
+            owner only. A string such as ``"0o700"`` is also accepted, for
+            config files and environment variables. The mode must grant the
+            owner read, write and execute. On POSIX, an existing directory
+            must be owned by the current user (as must a symlink pointing to
+            it), and any permissions wider than ``cache_storage_mode`` are
+            tightened.
         cache_metadata_name: str (optional)
             Name of the file holding the cache metadata inside each cache
             storage directory, "cache" by default. With ``same_names=True``
@@ -241,6 +271,8 @@ class CachingFileSystem(ChainedFileSystem):
                 storage = [cache_storage]
             else:
                 storage = cache_storage
+        if cache_storage_mode is not None:
+            cache_storage_mode = _validate_storage_mode(cache_storage_mode)
         self.cache_storage_mode = cache_storage_mode
         self.cache_metadata_name = cache_metadata_name
         self._makedirs(storage[-1])
