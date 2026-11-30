@@ -1741,6 +1741,20 @@ def test_filecache_write(tmpdir, m):
     assert fs.cat(fn) == data.encode()
 
 
+def test_simplecache_open_files_write_after_clear_cache(tmp_path, m):
+    files = fsspec.open_files(
+        ["simplecache::memory://out/a.bin"],
+        "wb",
+        simplecache={"cache_storage": str(tmp_path / "cache")},
+    )
+    files.fs.clear_cache()  # removes the cache directory
+
+    with files as handles:
+        handles[0].write(b"data")
+
+    assert m.cat("/out/a.bin") == b"data"
+
+
 def test_cache_protocol_is_preserved():
     fs = fsspec.filesystem("filecache", target_protocol="file")
     assert fs.protocol == "filecache"
@@ -2352,3 +2366,17 @@ def test_write_transaction_failed_upload_ends_transaction(
     with fs.transaction:
         fs.pipe("/next-transaction", b"committed")
     assert m.cat("/next-transaction") == b"committed"
+
+
+def test_simplecache_pipe_file_create_mode(tmp_path):
+    fs = fsspec.filesystem(
+        "simplecache", target_protocol="memory", cache_storage=str(tmp_path)
+    )
+    fs.pipe_file("/pipe_mode/f", b"original")
+    with pytest.raises(FileExistsError):
+        fs.pipe_file("/pipe_mode/f", b"replaced", mode="create")
+    assert fs.cat_file("/pipe_mode/f") == b"original"
+    fs.pipe_file("/pipe_mode/f", b"replaced")
+    assert fs.cat_file("/pipe_mode/f") == b"replaced"
+    fs.pipe_file("/pipe_mode/new", b"x", mode="create")
+    assert fs.cat_file("/pipe_mode/new") == b"x"

@@ -656,9 +656,8 @@ class WholeFileCacheFileSystem(CachingFileSystem):
 
     def open_many(self, open_files, **kwargs):
         paths = [of.path for of in open_files]
-        if "r" in open_files.mode:
-            self._mkcache()
-        else:
+        self._mkcache()
+        if "r" not in open_files.mode:
             return [
                 LocalTempFile(
                     self.fs,
@@ -1063,12 +1062,14 @@ class SimpleCacheFileSystem(WholeFileCacheFileSystem):
         with _tempfile(fn) as tmp:
             await self.fs._get_file(path, tmp, **kwargs)
 
-    def pipe_file(self, path, value=None, **kwargs):
+    def pipe_file(self, path, value=None, mode="overwrite", **kwargs):
+        if mode == "create" and self.exists(path):
+            raise FileExistsError(path)
         if self._intrans:
             with self.open(path, "wb") as f:
                 f.write(value)
         else:
-            super().pipe_file(path, value)
+            super().pipe_file(path, value, mode=mode)
 
     def ls(self, path, detail=True, **kwargs):
         path = self._strip_protocol(path)
