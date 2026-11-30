@@ -23,6 +23,7 @@ from fsspec.implementations.cache_metadata import CacheMetadata
 from fsspec.implementations.cached import (
     CachingFileSystem,
     LocalTempFile,
+    SimpleCacheFileSystem,
     WholeFileCacheFileSystem,
     _tempfile,
 )
@@ -296,18 +297,20 @@ def test_blockcache_workflow(ftp_writable, tmp_path):
     fs.save_cache()
     del fs
 
-    # Check that cache file only has the first two blocks
+    # The exclusive end of the read does not fetch the next block.
     with open(tmp_path / "cache", "r") as f:
         cache = json.load(f)
     assert "/out" in cache
-    assert cache["/out"]["blocks"] == [0, 1]
+    assert cache["/out"]["blocks"] == [0]
 
     # Reopen the same cache and read some more...
     fs = fsspec.filesystem("blockcache", **fs_kwargs)
     with fs.open("/out", block_size=5) as f:
         assert f.read(5) == b"test\n"
+        assert f.cache.blocks == {0}
         f.seek(30)
         assert f.read(5) == b"test\n"
+        assert f.cache.blocks == {0, 6}
 
 
 @pytest.mark.parametrize("impl", ["filecache", "blockcache", "cached"])
@@ -1740,6 +1743,20 @@ def test_filecache_write(tmpdir, m):
     assert fs.cat(fn) == data.encode()
 
 
+def test_simplecache_open_files_write_after_clear_cache(tmp_path, m):
+    files = fsspec.open_files(
+        ["simplecache::memory://out/a.bin"],
+        "wb",
+        simplecache={"cache_storage": str(tmp_path / "cache")},
+    )
+    files.fs.clear_cache()  # removes the cache directory
+
+    with files as handles:
+        handles[0].write(b"data")
+
+    assert m.cat("/out/a.bin") == b"data"
+
+
 def test_cache_protocol_is_preserved():
     fs = fsspec.filesystem("filecache", target_protocol="file")
     assert fs.protocol == "filecache"
@@ -1913,6 +1930,83 @@ def test_failed_download_cleans_up_tempfiles(tmp_path, monkeypatch):
             fs.cat_file("/afile")
     assert os.listdir(tmp_path) == []
     assert fs.cat_file("/afile") == b"0123456789"
+
+
+@pytest.mark.parametrize("method", ["cat", "cat_file"])
+def test_failed_filecache_refresh_is_retried(tmp_path, monkeypatch, method):
+    source = tmp_path / "source"
+    source.write_bytes(b"old contents")
+    fs = fsspec.filesystem(
+        "filecache",
+        target_protocol="file",
+        cache_storage=str(tmp_path / "cache"),
+        check_files=True,
+        skip_instance_cache=True,
+    )
+    read = getattr(fs, method)
+    assert read(str(source)) == b"old contents"
+    source.write_bytes(b"updated source contents")
+
+    def failed_download(rpath, lpath, **kwargs):
+        pathlib.Path(lpath).write_bytes(b"partial")
+        raise OSError("download failed")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(fs.fs, "get_file", failed_download)
+        with pytest.raises(OSError, match="download failed"):
+            read(str(source))
+
+    assert read(str(source)) == b"updated source contents"
+
+
+def test_failed_filecache_batch_preparation_is_retried(tmp_path, monkeypatch):
+    sources = [tmp_path / name for name in ("a", "b")]
+    for source in sources:
+        source.write_bytes(b"old contents")
+    paths = [str(source) for source in sources]
+    fs = fsspec.filesystem(
+        "filecache",
+        target_protocol="file",
+        cache_storage=str(tmp_path / "cache"),
+        check_files=True,
+        skip_instance_cache=True,
+    )
+    fs.cat(paths)
+    for source in sources:
+        source.write_bytes(b"updated source contents")
+    ukey = fs.fs.ukey
+
+    def failed_lookup(path):
+        if path == fs.fs._strip_protocol(paths[1]):
+            raise OSError("metadata lookup failed")
+        return ukey(path)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(fs.fs, "ukey", failed_lookup)
+        with pytest.raises(OSError, match="metadata lookup failed"):
+            fs.cat(paths)
+
+    assert fs.cat_file(paths[0]) == b"updated source contents"
+
+
+def test_simplecache_cat_preserves_destination_hook(tmp_path):
+    class NestedCache(SimpleCacheFileSystem):
+        def _make_local_details(self, path):
+            destination = super()._make_local_details(path)
+            pathlib.Path(destination).parent.mkdir(parents=True, exist_ok=True)
+            return destination
+
+    source = tmp_path / "source"
+    source.write_bytes(b"contents")
+    cache = tmp_path / "cache"
+    fs = NestedCache(
+        target_protocol="file",
+        cache_storage=str(cache),
+        cache_mapper=lambda path: f"nested/{pathlib.Path(path).name}",
+        skip_instance_cache=True,
+    )
+    assert fs.cat(str(source)) == b"contents"
+    assert (cache / "nested" / "source").read_bytes() == b"contents"
 
 
 def test_tempfile_busy_destination(tmp_path, monkeypatch):
@@ -2274,3 +2368,17 @@ def test_write_transaction_failed_upload_ends_transaction(
     with fs.transaction:
         fs.pipe("/next-transaction", b"committed")
     assert m.cat("/next-transaction") == b"committed"
+
+
+def test_simplecache_pipe_file_create_mode(tmp_path):
+    fs = fsspec.filesystem(
+        "simplecache", target_protocol="memory", cache_storage=str(tmp_path)
+    )
+    fs.pipe_file("/pipe_mode/f", b"original")
+    with pytest.raises(FileExistsError):
+        fs.pipe_file("/pipe_mode/f", b"replaced", mode="create")
+    assert fs.cat_file("/pipe_mode/f") == b"original"
+    fs.pipe_file("/pipe_mode/f", b"replaced")
+    assert fs.cat_file("/pipe_mode/f") == b"replaced"
+    fs.pipe_file("/pipe_mode/new", b"x", mode="create")
+    assert fs.cat_file("/pipe_mode/new") == b"x"

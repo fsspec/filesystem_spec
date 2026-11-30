@@ -21,6 +21,8 @@ Enhancements
 Fixes
 
 - Raise an error when WebHDFS refuses a delete instead of reporting success.
+- Keep failed whole-file cache refreshes eligible for retry instead of marking
+  stale contents as current.
 
 - Honor ``exist_ok=False`` in Arrow-backed ``makedirs`` operations (#2415).
 - Accept caller-owned file-like destinations in asynchronous reference downloads.
@@ -290,6 +292,9 @@ Fixes
 
 - Keep failed memory-mapped cache reads retriable without discarding completed ranges.
 
+- Bound memory-mapped cache reads to EOF and avoid fetching an extra block at an
+  exclusive end boundary.
+
 - Percent-encode GitHub file paths in contents API URLs so files named with ``#``, ``?`` or ``%`` can be read and removed.
 
 - Make async loop lock initialization thread-safe (#1783)
@@ -308,6 +313,7 @@ Enhancements
 - ``ia://`` filesystem for files in Internet Archive items: an
   ``HTTPFileSystem`` reading from ``archive.org/download`` with credentials from
   ``ia configure``'s ``ia.ini``
+
 - Allow instance-local memory stores with ``global_store=False`` while
   preserving normal instance caching and the default shared store (#2137;
   issue #1904)
