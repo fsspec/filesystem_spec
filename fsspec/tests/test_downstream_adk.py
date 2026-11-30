@@ -30,7 +30,14 @@ if TYPE_CHECKING:
 
 FAKE_GCS_IMAGE = "fsouza/fake-gcs-server:1.54.0"
 AZURITE_IMAGE = "mcr.microsoft.com/azure-storage/azurite:3.37.0"
-CHUNK_SIZE_BYTES = 256 * 1024
+AZURITE_ACCOUNT = "devstoreaccount1"
+# Standard public Azurite emulator key documented by Microsoft.
+AZURITE_KEY = (
+    "Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/"
+    "K1SZFPTOtr/KBHBeksoGMGw=="
+)
+AZURE_BLOCK_SIZE_BYTES = 256 * 1024
+LARGE_PAYLOAD_BYTES = 300 * 1024
 
 
 @dataclasses.dataclass(frozen=True)
@@ -39,7 +46,6 @@ class BackendHandle:
     storage_options: dict[str, Any]
     make_fs: Callable[..., fsspec.AbstractFileSystem]
     supports_exclusive_create: bool
-    multipart_size: int
 
 
 @contextlib.contextmanager
@@ -96,18 +102,10 @@ def _docker_emulator(
 
 @contextlib.contextmanager
 def _patch_gcs_emulator_bucket_lookup() -> Iterator[None]:
-    """Skips ExtendedGcsFileSystem gRPC StorageControl lookup on HTTP emulators."""
+    """Skips the gRPC bucket-type lookup that released gcsfs runs on emulators."""
     from gcsfs import extended_gcsfs
 
     ext_cls = extended_gcsfs.ExtendedGcsFileSystem
-    if hasattr(ext_cls, "_get_bucket_layout"):
-        with mock.patch.object(
-            ext_cls,
-            "_get_bucket_layout",
-            return_value=extended_gcsfs.BucketLayout.UNKNOWN,
-        ):
-            yield
-        return
     if hasattr(ext_cls, "_get_bucket_type"):
         with mock.patch.object(
             ext_cls,
@@ -182,7 +180,6 @@ def _gcs_emulator() -> Iterator[tuple[str, dict[str, Any]]]:
         storage_options: dict[str, Any] = {
             "token": "anon",
             "endpoint_url": endpoint_url,
-            "default_block_size": CHUNK_SIZE_BYTES,
         }
         bucket_name = f"adk-gcs-{uuid.uuid4().hex[:8]}"
         with _patch_gcs_emulator_bucket_lookup():
@@ -199,8 +196,6 @@ def _azure_emulator() -> Iterator[tuple[str, dict[str, Any]]]:
     if not hasattr(_backends, "_AzureBackendAdapter"):
         pytest.skip("Installed google-adk predates _AzureBackendAdapter.")
 
-    from adlfs.tests.constants import ACCOUNT_NAME, KEY
-
     args = [
         "azurite-blob",
         "--blobHost",
@@ -211,13 +206,13 @@ def _azure_emulator() -> Iterator[tuple[str, dict[str, Any]]]:
     with _docker_emulator("azure", AZURITE_IMAGE, 10000, args) as host_port:
         connection_string = (
             "DefaultEndpointsProtocol=http;"
-            f"AccountName={ACCOUNT_NAME};"
-            f"AccountKey={KEY};"
-            f"BlobEndpoint=http://127.0.0.1:{host_port}/{ACCOUNT_NAME};"
+            f"AccountName={AZURITE_ACCOUNT};"
+            f"AccountKey={AZURITE_KEY};"
+            f"BlobEndpoint=http://127.0.0.1:{host_port}/{AZURITE_ACCOUNT};"
         )
         storage_options: dict[str, Any] = {
             "connection_string": connection_string,
-            "blocksize": CHUNK_SIZE_BYTES,
+            "blocksize": AZURE_BLOCK_SIZE_BYTES,
         }
         blob_container = f"adk-azure-{uuid.uuid4().hex[:8]}"
         setup_fs = adlfs.AzureBlobFileSystem(
@@ -243,7 +238,6 @@ def cloud_backend(request: pytest.FixtureRequest) -> Iterator[BackendHandle]:
             storage_options=dict(storage_options),
             make_fs=lambda **kw: s3fs.S3FileSystem(**storage_options, **kw),
             supports_exclusive_create=supports_exclusive,
-            multipart_size=6 * 1024 * 1024,
         )
         return
 
@@ -256,7 +250,6 @@ def cloud_backend(request: pytest.FixtureRequest) -> Iterator[BackendHandle]:
                 storage_options=dict(storage_options),
                 make_fs=lambda **kw: gcsfs.GCSFileSystem(**storage_options, **kw),
                 supports_exclusive_create=True,
-                multipart_size=300 * 1024,
             )
         return
 
@@ -267,7 +260,6 @@ def cloud_backend(request: pytest.FixtureRequest) -> Iterator[BackendHandle]:
         storage_options=dict(storage_options),
         make_fs=lambda **kw: adlfs.AzureBlobFileSystem(**storage_options, **kw),
         supports_exclusive_create=True,
-        multipart_size=300 * 1024,
     )
 
 
@@ -280,11 +272,11 @@ def _build_service(backend: BackendHandle, mode: str) -> FsspecArtifactService:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("mode", ["uri_mode", "fs_mode"])
-async def test_crud_versioning_and_multipart(
-    cloud_backend: BackendHandle, mode: str
-) -> None:
+async def test_crud_and_versioning(cloud_backend: BackendHandle, mode: str) -> None:
     service = _build_service(cloud_backend, mode)
     assert service._fs.dircache.use_listings_cache is (mode == "fs_mode")
+    # S3 returns metadata keys lowercased. GCS and Azure keep their case.
+    trace_key = "traceid" if cloud_backend.base_url.startswith("s3://") else "traceId"
 
     scope = {"app_name": "adk-app", "user_id": "alice", "session_id": "sess-1"}
     assert await service.load_artifact(**scope, filename="weights/model.bin") is None
@@ -294,7 +286,7 @@ async def test_crud_versioning_and_multipart(
     )
 
     small_payload = b"initial-binary-payload-v0"
-    large_payload = b"M" * cloud_backend.multipart_size + b"-multipart-tail-v1"
+    large_payload = b"M" * LARGE_PAYLOAD_BYTES + b"-large-tail-v1"
 
     v0 = await service.save_artifact(
         **scope,
@@ -304,7 +296,7 @@ async def test_crud_versioning_and_multipart(
                 data=small_payload, mime_type="application/x-adk-weights"
             )
         ),
-        custom_metadata={"traceid": "trace-001", "stage": "initial"},
+        custom_metadata={"traceId": "trace-001", "stage": "initial"},
     )
     v1 = await service.save_artifact(
         **scope,
@@ -314,7 +306,7 @@ async def test_crud_versioning_and_multipart(
                 data=large_payload, mime_type="application/octet-stream"
             )
         ),
-        custom_metadata={"traceid": "trace-002", "stage": "multipart"},
+        custom_metadata={"traceId": "trace-002", "stage": "large"},
     )
     assert (v0, v1) == (0, 1)
     assert await service.list_artifact_keys(**scope) == ["weights/model.bin"]
@@ -336,7 +328,7 @@ async def test_crud_versioning_and_multipart(
     )
     assert meta_v0 is not None
     assert meta_v0.canonical_uri.endswith("/adk-app/alice/sess-1/weights/model.bin/0")
-    assert meta_v0.custom_metadata == {"traceid": "trace-001", "stage": "initial"}
+    assert meta_v0.custom_metadata == {trace_key: "trace-001", "stage": "initial"}
 
     all_versions = await service.list_artifact_versions(
         **scope, filename="weights/model.bin"
@@ -344,14 +336,35 @@ async def test_crud_versioning_and_multipart(
     assert [item.version for item in all_versions] == [0, 1]
     assert all_versions[0].create_time > 0
     assert all_versions[0].custom_metadata == {
-        "traceid": "trace-001",
+        trace_key: "trace-001",
         "stage": "initial",
     }
     assert all_versions[1].mime_type == "application/octet-stream"
     assert all_versions[1].custom_metadata == {
-        "traceid": "trace-002",
-        "stage": "multipart",
+        trace_key: "trace-002",
+        "stage": "large",
     }
+
+    # A session rewind saves an empty octet-stream part, which loads as absent.
+    v2 = await service.save_artifact(
+        **scope,
+        filename="weights/model.bin",
+        artifact=types.Part(
+            inline_data=types.Blob(data=b"", mime_type="application/octet-stream")
+        ),
+    )
+    assert v2 == 2
+    assert await service.load_artifact(**scope, filename="weights/model.bin") is None
+    rewound_v0 = await service.load_artifact(
+        **scope, filename="weights/model.bin", version=0
+    )
+    assert rewound_v0 is not None and rewound_v0.inline_data is not None
+    assert rewound_v0.inline_data.data == small_payload
+    assert await service.list_versions(**scope, filename="weights/model.bin") == [
+        0,
+        1,
+        2,
+    ]
 
     await service.delete_artifact(**scope, filename="weights/model.bin")
     assert await service.load_artifact(**scope, filename="weights/model.bin") is None
@@ -426,6 +439,11 @@ async def test_text_refs_and_user_scope(cloud_backend: BackendHandle) -> None:
 async def test_prefix_disambiguation_and_dircache_invalidation(
     cloud_backend: BackendHandle,
 ) -> None:
+    """Checks that artifacts "report" and "report/0" stay distinct.
+
+    Their objects (".../report/0" and ".../report/0/0") can only coexist on a
+    flat namespace, so this case does not apply to HNS buckets.
+    """
     reader_fs = cloud_backend.make_fs(skip_instance_cache=True, use_listings_cache=True)
     writer_fs = cloud_backend.make_fs(skip_instance_cache=True, use_listings_cache=True)
     reader = FsspecArtifactService(cloud_backend.base_url, fs=reader_fs)
