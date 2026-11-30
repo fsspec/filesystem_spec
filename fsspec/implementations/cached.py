@@ -444,12 +444,7 @@ class CachingFileSystem(ChainedFileSystem):
             **kwargs,
         )
         if not (hasattr(f, "blocksize") and hasattr(f, "_fetch_range")):
-            f.close()
-            raise TypeError(
-                f"{type(self).__name__} needs files with block-wise reads, such as"
-                f" AbstractBufferedFile, but {type(self.fs).__name__} opened a"
-                f" {type(f).__name__}; use simplecache or filecache instead"
-            )
+            f = _SeekReadFile(self.fs, path, f, block_size=block_size, size=size)
 
         # set size if not already set
         if size is None:
@@ -641,6 +636,22 @@ class CachingFileSystem(ChainedFileSystem):
             ^ hash(self._mapper)
             ^ hash(self.target_protocol)
         )
+
+
+class _SeekReadFile(AbstractBufferedFile):
+    """Block-wise reads for a target file which only offers ``seek`` and ``read``"""
+
+    def __init__(self, fs, path, file, block_size=None, size=None):
+        self.file = file
+        super().__init__(fs, path, block_size=block_size, cache_type="none", size=size)
+
+    def _fetch_range(self, start, end):
+        self.file.seek(start)
+        return self.file.read(end - start)
+
+    def close(self):
+        super().close()
+        self.file.close()
 
 
 class WholeFileCacheFileSystem(CachingFileSystem):

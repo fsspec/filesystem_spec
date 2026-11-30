@@ -337,14 +337,23 @@ def test_workflow(ftp_writable, impl):
 
 
 @pytest.mark.parametrize("impl", ["blockcache", "cached"])
-def test_blockcache_rejects_unbuffered_target(tmp_path, impl):
+def test_blockcache_unbuffered_target(tmp_path, impl):
     target = fsspec.filesystem("memory")
-    target.pipe("/blockcache-target", b"data")
+    target.pipe("/blockcache-target", b"0123456789")
     fs = fsspec.filesystem(
         impl, fs=target, cache_storage=str(tmp_path), skip_instance_cache=True
     )
-    with pytest.raises(TypeError, match="AbstractBufferedFile.*MemoryFile"):
-        fs.cat_file("/blockcache-target")
+    with fs.open("/blockcache-target", block_size=4) as f:
+        f.seek(5)
+        assert f.read(2) == b"56"
+        f.seek(0)
+        assert f.read() == b"0123456789"
+
+    # everything is now local, so the target is not read again
+    target.pipe("/blockcache-target", b"x" * 10)
+    fs.check_files = False
+    with fs.open("/blockcache-target", block_size=4) as f:
+        assert f.read() == b"0123456789"
 
 
 @pytest.mark.parametrize("impl", ["simplecache", "blockcache", "cached"])
@@ -2174,11 +2183,11 @@ def test_callback_reports_download_async(tmp_path, protocol):
 
 @pytest.mark.parametrize("impl", ["blockcache", "cached"])
 @pytest.mark.parametrize("missing", ["blocksize", "_fetch_range"])
-def test_rejected_blockcache_handle_is_closed(tmp_path, monkeypatch, impl, missing):
+def test_blockcache_partial_target_handle(tmp_path, monkeypatch, impl, missing):
     import io
 
     target = fsspec.filesystem("memory")
-    target.pipe("/unsupported", b"data")
+    target.pipe("/partial", b"data")
     handle = io.BytesIO(b"data")
     handle.size = 4
     if missing != "blocksize":
@@ -2189,12 +2198,8 @@ def test_rejected_blockcache_handle_is_closed(tmp_path, monkeypatch, impl, missi
     fs = fsspec.filesystem(
         impl, fs=target, cache_storage=str(tmp_path), skip_instance_cache=True
     )
-    try:
-        with pytest.raises(TypeError, match="simplecache or filecache"):
-            fs.cat_file("/unsupported")
-        assert handle.closed
-    finally:
-        handle.close()
+    assert fs.cat_file("/partial") == b"data"
+    assert handle.closed
 
 
 @pytest.mark.parametrize("uploaded", [0, 1])
