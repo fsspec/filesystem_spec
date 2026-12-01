@@ -6,6 +6,9 @@ Dev
 
 Enhancements
 
+- Strip the protocol from ``LocalFileSystem`` paths without building every
+  prefix on each call, so ``ls`` and other local path operations are faster.
+
 - List TAR archive descendants from the existing directory cache without
   rescanning the full archive for each directory.
 
@@ -17,10 +20,27 @@ Enhancements
 
 Fixes
 
+- Keep failed whole-file cache refreshes eligible for retry instead of marking
+  stale contents as current.
+
+- Honor ``exist_ok=False`` in Arrow-backed ``makedirs`` operations (#2415).
+- Accept caller-owned file-like destinations in asynchronous reference downloads.
+- Persist cache entry removal so a partial refill after eviction does not reuse stale block metadata.
+- Raise ``IsADirectoryError`` when opening a GitHub directory.
+- Keep the mode of an existing local file when a transaction commit replaces it,
+  instead of resetting it to the umask default
+
+- Reject mixed source or destination backends in ``GenericFileSystem.copy``(#2302).
+- Allow listing cache items and values with bounded LRU caching (#2419).
+- Read committed FTP files at their original paths inside transactions (#2463).
+
 - Preserve existing FTP file contents in append mode, and reject unsupported
   transactional append before modifying the target.
 
 - Remove custom request headers on cross-origin HTTP redirects to avoid forwarding credentials to another host (#2206).
+
+- Do not send ``HTTPFileSystem`` ``client_kwargs`` basic auth to another origin
+  after a redirect.
 
 - Handle a single Path in the asynchronous methods like its string
   form, as the synchronous methods do
@@ -28,6 +48,8 @@ Fixes
 - Report the root of an archive without members as a directory in ``info``,
   ``exists`` and ``isdir`` for the ZIP, TAR and libarchive filesystems, as for
   an archive with members.
+
+- Raise ``IsADirectoryError`` when opening an explicit ZIP directory entry.
 
 - Escape reserved URL characters in Jupyter filesystem paths so filenames
   containing ``#``, ``?`` or percent escapes are read and changed literally.
@@ -39,10 +61,15 @@ Fixes
 
 - Forward per-call reference ``cat_file`` options to the target filesystem.
 
+- Leave out passwords in nested options such as ``target_options`` when
+  serializing with ``include_password=False``.
+
 - Honor the per-file ``cache_type`` option when opening FTP files.
 
 - Close internally opened TAR archive files and compression wrappers on explicit
   filesystem close, without closing caller-provided streams.
+
+- Raise ``FileNotFoundError`` when opening a dangling link in a TAR archive.
 
 - Verify the server certificate and host name for FTPFileSystem`` TLS
 
@@ -64,6 +91,8 @@ Fixes
 - Accept bare relative filenames in lists of local destinations for async ``get``.
 
 - Reject Git paths below files and preserve complete file names in Git metadata.
+
+- Avoid ``KeyError`` if files are deleted during memory filesystem listings.
 
 - Honor exclusive creation mode in DBFS file opens instead of overwriting an
   existing file.
@@ -112,6 +141,8 @@ Fixes
 - Finalize zip-fs file contexts on explicit close (#2311).
 
 - Close sync HTTP download files on success or failure, without closing caller-owned streams.
+
+- Honor ``same_scheme=True`` when listing HTTP directories in both HTTP backends.
 
 - Expose known buffered-file sizes through a ``len`` property for multipart encoders.
 
@@ -266,12 +297,20 @@ Fixes
 
 - Keep failed memory-mapped cache reads retriable without discarding completed ranges.
 
+- Bound memory-mapped cache reads to EOF and avoid fetching an extra block at an
+  exclusive end boundary.
+
 - Percent-encode GitHub file paths in contents API URLs so files named with ``#``, ``?`` or ``%`` can be read and removed.
 
 - Make async loop lock initialization thread-safe (#1783)
 
 - Create parent directories before ``FSMap.setitems`` writes, matching ``__setitem__``
   and allowing deferred local transaction writes to commit to missing parents (#1041).
+
+- Preserve preloaded file parts when opening another file with the same cache options.
+
+- Ignore the ``Content-Range`` total as the size in async HTTP ``info`` when the
+  response has a ``Content-Encoding``, as already done for ``Content-Length``.
 
 
 2026.9.0
@@ -282,6 +321,7 @@ Enhancements
 - ``ia://`` filesystem for files in Internet Archive items: an
   ``HTTPFileSystem`` reading from ``archive.org/download`` with credentials from
   ``ia configure``'s ``ia.ini``
+
 - Allow instance-local memory stores with ``global_store=False`` while
   preserving normal instance caching and the default shared store (#2137;
   issue #1904)

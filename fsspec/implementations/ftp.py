@@ -385,7 +385,7 @@ class FTPFile(AbstractBufferedFile):
         )
         if mode == "ab":
             self.loc = append_size
-        if not autocommit:
+        if not autocommit and mode != "rb":
             self.target = self.path
             self.path = "/".join([kwargs["tempdir"], str(uuid.uuid4())])
 

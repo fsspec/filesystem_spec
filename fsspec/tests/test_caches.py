@@ -1,5 +1,6 @@
 import pickle
 import string
+import time
 
 import pytest
 
@@ -24,6 +25,21 @@ def test_cache_getitem(Cache_imp):
     assert cacher._fetch(None, 4) == b"abcd"
     assert cacher._fetch(2, 4) == b"cd"
     assert cacher._fetch(0, None) == string.ascii_letters.encode()
+
+
+@pytest.mark.parametrize("strict", [False, True])
+@pytest.mark.parametrize(
+    "parts",
+    [{}, {(0, 10): b"0123456789"}, {(5, 10): b"56789", (0, 5): b"01234"}],
+)
+def test_known_parts_preserve_input(parts, strict):
+    parts = parts.copy()
+    expected = parts.copy()
+    cache = caches["parts"](None, None, 10, parts, strict=strict)
+    assert parts == expected
+    assert cache.data is not parts
+    if parts:
+        assert cache._fetch(0, 10) == b"0123456789"
 
 
 def test_block_cache_lru():
@@ -129,6 +145,36 @@ def test_background_block_cache_read_ending_on_block_boundary():
         assert cache.cache_info().misses == 1
         assert cache._fetch(block_size, 2 * block_size) == b"efgh"
         assert cache._fetch(2, 2 * block_size) == b"cdefgh"
+    finally:
+        cache.close()
+
+
+def test_background_block_cache_no_prefetch_past_the_last_block():
+    block_size = 4
+    letters = string.ascii_letters.encode()
+    cache = BackgroundBlockCache(block_size, letters_fetcher, len(letters), maxblocks=4)
+    try:
+        # reading the last block must not prefetch the block after it: blocks are
+        # numbered 0..nblocks-1, so there is no such block to fetch
+        assert (
+            cache._fetch(len(letters) - block_size, len(letters))
+            == letters[-block_size:]
+        )
+        time.sleep(0.1)
+
+        # a later read joins the prefetch, which is where an entry for a block
+        # that does not exist would otherwise land in the LRU
+        cache._fetch(0, block_size)
+        time.sleep(0.1)
+
+        # the LRU keys are the lru_cache argument tuples; the block number is
+        # the first element, the content the value
+        cached = {
+            key[0]: value for key, value in cache._fetch_block_cached._cache.items()
+        }
+        assert cached, "no blocks were cached"
+        assert all(block < cache.nblocks for block in cached), sorted(cached)
+        assert b"" not in cached.values(), sorted(cached)
     finally:
         cache.close()
 
@@ -420,6 +466,108 @@ def test_mmap_cache_http_reader_recreates_location(server, tmp_path):
             assert reader.read(2) == expected
         finally:
             reader.cache.cache.close()
+
+
+@pytest.mark.parametrize("use_multi_fetcher", [False, True])
+@pytest.mark.parametrize(
+    "size, start, end, cached_byte, expected_ranges",
+    [
+        (12, None, 4, None, [(0, 4)]),
+        (12, 4, 8, None, [(4, 8)]),
+        (8, 0, None, None, [(0, 8)]),
+        (8, 0, 8, None, [(0, 8)]),
+        (8, 0, 100, None, [(0, 8)]),
+        (8, 0, None, 6, [(0, 4)]),
+        (8, 0, 8, 6, [(0, 4)]),
+        (8, 0, 100, 6, [(0, 4)]),
+        (10, 0, None, None, [(0, 10)]),
+        (10, 0, 10, None, [(0, 10)]),
+        (10, 0, 100, None, [(0, 10)]),
+        (10, 0, None, 8, [(0, 8)]),
+        (10, 0, 10, 8, [(0, 8)]),
+        (10, 0, 100, 8, [(0, 8)]),
+        (12, 0, 100, 4, [(0, 4), (8, 12)]),
+        (0, None, None, None, []),
+        (10, 10, 100, None, []),
+        (10, 11, 12, None, []),
+        (10, 4, 4, None, []),
+    ],
+)
+def test_mmap_cache_read_bounds(
+    use_multi_fetcher, size, start, end, cached_byte, expected_ranges
+):
+    data = bytes(range(size))
+    calls = []
+
+    def fetcher(start, end):
+        # Backends must not receive empty or inverted byte ranges at EOF.
+        assert 0 <= start < end <= size
+        calls.append((start, end))
+        return data[start:end]
+
+    def multi_fetcher(ranges):
+        return [fetcher(start, end) for start, end in ranges]
+
+    cache = MMapCache(
+        4, fetcher, size, multi_fetcher=multi_fetcher if use_multi_fetcher else None
+    )
+    try:
+        expected_blocks = set()
+        if cached_byte is not None:
+            assert (
+                cache._fetch(cached_byte, cached_byte + 1)
+                == data[cached_byte : cached_byte + 1]
+            )
+            expected_blocks.add(cached_byte // 4)
+            calls.clear()
+        cache._reset_stats()
+
+        assert cache._fetch(start, end) == data[start:end]
+        assert calls == expected_ranges
+        for range_start, range_end in expected_ranges:
+            expected_blocks.update(range(range_start // 4, (range_end - 1) // 4 + 1))
+        assert cache.blocks == expected_blocks
+        expected_misses = len(expected_blocks) - (cached_byte is not None)
+        assert cache.miss_count == expected_misses
+        expected_bytes = sum(stop - begin for begin, stop in expected_ranges)
+        assert cache.total_requested_bytes == expected_bytes
+
+        # A repeated request must be served entirely from the same cached blocks.
+        calls.clear()
+        assert cache._fetch(start, end) == data[start:end]
+        assert calls == []
+        assert cache.miss_count == expected_misses
+        assert cache.total_requested_bytes == expected_bytes
+    finally:
+        if size:
+            cache.cache.close()
+
+
+@pytest.mark.parametrize("size", [8, 10])
+@pytest.mark.parametrize("length", [-1, 100])
+def test_mmap_cache_buffered_read_to_eof(size, length):
+    from fsspec.spec import AbstractBufferedFile
+
+    data = bytes(range(size))
+
+    class TestFile(AbstractBufferedFile):
+        def _fetch_range(self, start, end):
+            assert 0 <= start < end <= size
+            return data[start:end]
+
+    with TestFile(
+        None, "test", mode="rb", cache_type="mmap", block_size=4, size=size
+    ) as f:
+        cache = f.cache
+        try:
+            f.seek(size - 2)
+            assert f.read(1) == data[-2:-1]
+            f.seek(0)
+            assert f.read(length) == data
+            assert f.tell() == size
+            assert f.read(1) == b""
+        finally:
+            cache.cache.close()
 
 
 @pytest.mark.parametrize("use_multi_fetcher", [False, True])
