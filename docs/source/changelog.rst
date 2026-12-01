@@ -21,6 +21,9 @@ Enhancements
 Fixes
 
 - Reject writes through read-only memory file handles (#2193).
+- Keep failed whole-file cache refreshes eligible for retry instead of marking
+  stale contents as current.
+
 - Honor ``exist_ok=False`` in Arrow-backed ``makedirs`` operations (#2415).
 - Accept caller-owned file-like destinations in asynchronous reference downloads.
 - Persist cache entry removal so a partial refill after eviction does not reuse stale block metadata.
@@ -33,6 +36,9 @@ Fixes
 - Read committed FTP files at their original paths inside transactions (#2463).
 
 - Remove custom request headers on cross-origin HTTP redirects to avoid forwarding credentials to another host (#2206).
+
+- Do not send ``HTTPFileSystem`` ``client_kwargs`` basic auth to another origin
+  after a redirect.
 
 - Handle a single Path in the asynchronous methods like its string
   form, as the synchronous methods do
@@ -289,6 +295,9 @@ Fixes
 
 - Keep failed memory-mapped cache reads retriable without discarding completed ranges.
 
+- Bound memory-mapped cache reads to EOF and avoid fetching an extra block at an
+  exclusive end boundary.
+
 - Percent-encode GitHub file paths in contents API URLs so files named with ``#``, ``?`` or ``%`` can be read and removed.
 
 - Make async loop lock initialization thread-safe (#1783)
@@ -297,6 +306,9 @@ Fixes
   and allowing deferred local transaction writes to commit to missing parents (#1041).
 
 - Preserve preloaded file parts when opening another file with the same cache options.
+
+- Ignore the ``Content-Range`` total as the size in async HTTP ``info`` when the
+  response has a ``Content-Encoding``, as already done for ``Content-Length``.
 
 
 2026.9.0
@@ -307,6 +319,7 @@ Enhancements
 - ``ia://`` filesystem for files in Internet Archive items: an
   ``HTTPFileSystem`` reading from ``archive.org/download`` with credentials from
   ``ia configure``'s ``ia.ini``
+
 - Allow instance-local memory stores with ``global_store=False`` while
   preserving normal instance caching and the default shared store (#2137;
   issue #1904)
