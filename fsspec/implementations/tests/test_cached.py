@@ -20,15 +20,18 @@ from fsspec.implementations.cache_mapper import (
     HashCacheMapper,
     create_cache_mapper,
 )
+from fsspec.implementations.cache_metadata import CacheMetadata
 from fsspec.implementations.cached import (
     CachingFileSystem,
     LocalTempFile,
+    SimpleCacheFileSystem,
     WholeFileCacheFileSystem,
     _tempfile,
 )
 from fsspec.implementations.local import make_path_posix
 from fsspec.implementations.memory import MemoryFileSystem
 from fsspec.implementations.zip import ZipFileSystem
+from fsspec.spec import AbstractBufferedFile
 from fsspec.tests.conftest import win
 
 from .test_ftp import FTPFileSystem
@@ -295,18 +298,20 @@ def test_blockcache_workflow(ftp_writable, tmp_path):
     fs.save_cache()
     del fs
 
-    # Check that cache file only has the first two blocks
+    # The exclusive end of the read does not fetch the next block.
     with open(tmp_path / "cache", "r") as f:
         cache = json.load(f)
     assert "/out" in cache
-    assert cache["/out"]["blocks"] == [0, 1]
+    assert cache["/out"]["blocks"] == [0]
 
     # Reopen the same cache and read some more...
     fs = fsspec.filesystem("blockcache", **fs_kwargs)
     with fs.open("/out", block_size=5) as f:
         assert f.read(5) == b"test\n"
+        assert f.cache.blocks == {0}
         f.seek(30)
         assert f.read(5) == b"test\n"
+        assert f.cache.blocks == {0, 6}
 
 
 @pytest.mark.parametrize("impl", ["filecache", "blockcache", "cached"])
@@ -589,6 +594,63 @@ def test_pop():
     assert len(os.listdir(cache2)) == 1
     assert not fs._check_file(f2)
     assert fs._check_file(f1)
+
+
+def test_pop_metadata_persists_without_losing_other_entries(tmp_path):
+    metadata = CacheMetadata([str(tmp_path)])
+    (tmp_path / "one").write_bytes(b"cached data")
+    metadata.update_file("one", {"fn": "one", "blocks": {0}, "time": 1, "uid": "one"})
+    metadata.save()
+
+    # Another instance adds a file after this instance last loaded the metadata.
+    other = CacheMetadata([str(tmp_path)])
+    other.load()
+    other.update_file("two", {"fn": "two", "blocks": {0}, "time": 1, "uid": "two"})
+    other.save()
+
+    assert metadata.pop_file("one") == str(tmp_path / "one")
+    assert metadata.pop_file("missing") is None
+    assert set(metadata.cached_files[-1]) == {"two"}
+    metadata.load()
+    assert set(metadata.cached_files[-1]) == {"two"}
+
+
+def test_pop_metadata_without_existing_metadata_file(tmp_path):
+    metadata = CacheMetadata([str(tmp_path)])
+    cached_file = tmp_path / "one"
+    cached_file.write_bytes(b"cached data")
+    metadata.update_file("one", {"fn": "one", "blocks": {0}, "time": 1, "uid": "one"})
+    cache_path = tmp_path / "cache"
+    assert not cache_path.exists()
+
+    assert metadata.pop_file("one") == str(cached_file)
+
+    assert cached_file.exists()
+    assert metadata.cached_files[-1] == {}
+    assert metadata._load(str(cache_path)) == {}
+
+
+def test_pop_blockcache_then_partial_refill(tmp_path, m):
+    class BufferedMemoryFile(AbstractBufferedFile):
+        def _fetch_range(self, start, end):
+            return self.fs.cat_file(self.path, start=start, end=end)
+
+    class BufferedMemoryFileSystem(MemoryFileSystem):
+        def _open(self, path, mode="rb", block_size=None, **kwargs):
+            return BufferedMemoryFile(
+                self, path, mode=mode, block_size=block_size, **kwargs
+            )
+
+    data = b"abcdefgh"
+    m.pipe_file("/data", data)
+    fs = CachingFileSystem(fs=BufferedMemoryFileSystem(), cache_storage=str(tmp_path))
+    with fs.open("/data", block_size=2) as f:
+        assert f.read() == data
+    fs.pop_from_cache("/data")
+    with fs.open("/data", block_size=2) as f:
+        assert f.read(1) == data[:1]
+    with fs.open("/data", block_size=2) as f:
+        assert f.read() == data
 
 
 def test_blocksize(ftp_writable):
@@ -1682,6 +1744,20 @@ def test_filecache_write(tmpdir, m):
     assert fs.cat(fn) == data.encode()
 
 
+def test_simplecache_open_files_write_after_clear_cache(tmp_path, m):
+    files = fsspec.open_files(
+        ["simplecache::memory://out/a.bin"],
+        "wb",
+        simplecache={"cache_storage": str(tmp_path / "cache")},
+    )
+    files.fs.clear_cache()  # removes the cache directory
+
+    with files as handles:
+        handles[0].write(b"data")
+
+    assert m.cat("/out/a.bin") == b"data"
+
+
 def test_cache_protocol_is_preserved():
     fs = fsspec.filesystem("filecache", target_protocol="file")
     assert fs.protocol == "filecache"
@@ -1855,6 +1931,83 @@ def test_failed_download_cleans_up_tempfiles(tmp_path, monkeypatch):
             fs.cat_file("/afile")
     assert os.listdir(tmp_path) == []
     assert fs.cat_file("/afile") == b"0123456789"
+
+
+@pytest.mark.parametrize("method", ["cat", "cat_file"])
+def test_failed_filecache_refresh_is_retried(tmp_path, monkeypatch, method):
+    source = tmp_path / "source"
+    source.write_bytes(b"old contents")
+    fs = fsspec.filesystem(
+        "filecache",
+        target_protocol="file",
+        cache_storage=str(tmp_path / "cache"),
+        check_files=True,
+        skip_instance_cache=True,
+    )
+    read = getattr(fs, method)
+    assert read(str(source)) == b"old contents"
+    source.write_bytes(b"updated source contents")
+
+    def failed_download(rpath, lpath, **kwargs):
+        pathlib.Path(lpath).write_bytes(b"partial")
+        raise OSError("download failed")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(fs.fs, "get_file", failed_download)
+        with pytest.raises(OSError, match="download failed"):
+            read(str(source))
+
+    assert read(str(source)) == b"updated source contents"
+
+
+def test_failed_filecache_batch_preparation_is_retried(tmp_path, monkeypatch):
+    sources = [tmp_path / name for name in ("a", "b")]
+    for source in sources:
+        source.write_bytes(b"old contents")
+    paths = [str(source) for source in sources]
+    fs = fsspec.filesystem(
+        "filecache",
+        target_protocol="file",
+        cache_storage=str(tmp_path / "cache"),
+        check_files=True,
+        skip_instance_cache=True,
+    )
+    fs.cat(paths)
+    for source in sources:
+        source.write_bytes(b"updated source contents")
+    ukey = fs.fs.ukey
+
+    def failed_lookup(path):
+        if path == fs.fs._strip_protocol(paths[1]):
+            raise OSError("metadata lookup failed")
+        return ukey(path)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(fs.fs, "ukey", failed_lookup)
+        with pytest.raises(OSError, match="metadata lookup failed"):
+            fs.cat(paths)
+
+    assert fs.cat_file(paths[0]) == b"updated source contents"
+
+
+def test_simplecache_cat_preserves_destination_hook(tmp_path):
+    class NestedCache(SimpleCacheFileSystem):
+        def _make_local_details(self, path):
+            destination = super()._make_local_details(path)
+            pathlib.Path(destination).parent.mkdir(parents=True, exist_ok=True)
+            return destination
+
+    source = tmp_path / "source"
+    source.write_bytes(b"contents")
+    cache = tmp_path / "cache"
+    fs = NestedCache(
+        target_protocol="file",
+        cache_storage=str(cache),
+        cache_mapper=lambda path: f"nested/{pathlib.Path(path).name}",
+        skip_instance_cache=True,
+    )
+    assert fs.cat(str(source)) == b"contents"
+    assert (cache / "nested" / "source").read_bytes() == b"contents"
 
 
 def test_tempfile_busy_destination(tmp_path, monkeypatch):
@@ -2216,6 +2369,20 @@ def test_write_transaction_failed_upload_ends_transaction(
     with fs.transaction:
         fs.pipe("/next-transaction", b"committed")
     assert m.cat("/next-transaction") == b"committed"
+
+
+def test_simplecache_pipe_file_create_mode(tmp_path):
+    fs = fsspec.filesystem(
+        "simplecache", target_protocol="memory", cache_storage=str(tmp_path)
+    )
+    fs.pipe_file("/pipe_mode/f", b"original")
+    with pytest.raises(FileExistsError):
+        fs.pipe_file("/pipe_mode/f", b"replaced", mode="create")
+    assert fs.cat_file("/pipe_mode/f") == b"original"
+    fs.pipe_file("/pipe_mode/f", b"replaced")
+    assert fs.cat_file("/pipe_mode/f") == b"replaced"
+    fs.pipe_file("/pipe_mode/new", b"x", mode="create")
+    assert fs.cat_file("/pipe_mode/new") == b"x"
 
 
 @pytest.mark.parametrize(
