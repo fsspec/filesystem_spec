@@ -352,7 +352,7 @@ class GenericFileSystem(AsyncFileSystem):
         path1: list[str],
         path2: list[str],
         recursive: bool = False,
-        on_error: str = "ignore",
+        on_error: str | None = None,
         maxdepth: int | None = None,
         batch_size: int | None = None,
         tempdir: str | None = None,
@@ -382,17 +382,17 @@ class GenericFileSystem(AsyncFileSystem):
 
         if fs is fs2:
             if fs.async_impl:
-                return await fs._copy(path1, path2, **kwargs)
+                return await fs._copy(path1, path2, on_error=on_error, **kwargs)
             else:
-                return fs.copy(path1, path2, **kwargs)
+                return fs.copy(path1, path2, on_error=on_error, **kwargs)
 
-        await copy_file_op(
-            fs, path1, fs2, path2, tempdir, batch_size, on_error=on_error
+        return await copy_file_op(
+            fs, path1, fs2, path2, tempdir, batch_size, on_error=on_error or "raise"
         )
 
 
 async def copy_file_op(
-    fs1, url1, fs2, url2, tempdir=None, batch_size=20, on_error="ignore"
+    fs1, url1, fs2, url2, tempdir=None, batch_size=20, on_error="raise"
 ):
     import tempfile
 
@@ -412,10 +412,12 @@ async def copy_file_op(
         )
     if on_error == "return":
         return out
-    elif on_error == "raise":
-        for o in out:
-            if isinstance(o, Exception):
-                raise o
+    for o in out:
+        # as in AsyncFileSystem._copy, "ignore" only covers missing files
+        if isinstance(o, Exception) and not (
+            on_error == "ignore" and isinstance(o, FileNotFoundError)
+        ):
+            raise o
 
 
 async def _copy_file_op(fs1, url1, fs2, url2, local, on_error="ignore"):

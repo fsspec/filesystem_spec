@@ -440,3 +440,40 @@ def test_storage_options_propagated_cross_protocol(opts_fs, tmpdir):
         },
     )
     assert (tmpdir / "nested").read_binary() == b"world"
+
+
+@pytest.mark.parametrize("on_error", [None, "raise"])
+def test_copy_reports_missing_source(m, tmp_path, on_error):
+    fs = fsspec.filesystem("generic")
+    destination = tmp_path / "copied"
+
+    with pytest.raises(FileNotFoundError):
+        fs.copy("memory://missing", destination.as_uri(), on_error=on_error)
+
+
+def test_copy_ignore_skips_only_missing_files(m, tmp_path):
+    fs = fsspec.filesystem("generic")
+    m.pipe_file("source", b"data")
+    destination = tmp_path / "copied"
+
+    fs.copy(
+        ["memory://missing", "memory://source"],
+        [(tmp_path / "skipped").as_uri(), destination.as_uri()],
+        on_error="ignore",
+    )
+    assert destination.read_bytes() == b"data"
+
+    # a destination that is a directory fails for a reason other than a missing file
+    with pytest.raises(OSError) as exc:
+        fs.copy("memory://source", tmp_path.as_uri(), on_error="ignore")
+    assert not isinstance(exc.value, FileNotFoundError)
+
+
+def test_rsync_reports_failed_copy(m, tmp_path):
+    m.pipe_file("/source/a", b"data")
+    destination = tmp_path / "dest"
+    # a directory is in the way, so the file cannot be written
+    (destination / "a").mkdir(parents=True)
+
+    with pytest.raises(OSError):
+        rsync("memory:///source", destination.as_uri())
