@@ -76,15 +76,24 @@ def _enforce_storage_mode(path, mode):
     dir_fd = os.open(check_path, flags)
     try:
         dir_stat = os.fstat(dir_fd)
-        if dir_stat.st_uid != os.geteuid():
+        actual_mode = stat.S_IMODE(dir_stat.st_mode)
+        extra_bits = (actual_mode & 0o777) & ~mode
+        if dir_stat.st_uid == os.geteuid():
+            if extra_bits:
+                os.fchmod(dir_fd, actual_mode & ~extra_bits)
+        elif mode & 0o077 and dir_stat.st_gid in {os.getegid(), *os.getgroups()}:
+            # a shared cache owned by another member of one of our groups;
+            # only the owner can chmod it, so check instead of tightening
+            if extra_bits:
+                raise PermissionError(
+                    f"Cache storage directory {path!r} has mode "
+                    f"{oct(actual_mode)}, wider than cache_storage_mode {oct(mode)}"
+                )
+        else:
             raise PermissionError(
                 f"Cache storage directory {path!r} is owned by uid "
                 f"{dir_stat.st_uid}, expected {os.geteuid()}"
             )
-        actual_mode = stat.S_IMODE(dir_stat.st_mode)
-        extra_bits = (actual_mode & 0o777) & ~mode
-        if extra_bits:
-            os.fchmod(dir_fd, actual_mode & ~extra_bits)
     finally:
         os.close(dir_fd)
 
@@ -236,10 +245,14 @@ class CachingFileSystem(ChainedFileSystem):
             directory, and so the cached data files within it, readable by the
             owner only. A string such as ``"0o700"`` is also accepted, for
             config files and environment variables. The mode must grant the
-            owner read, write and execute. On POSIX, an existing directory
-            must be owned by the current user (as must a symlink pointing to
-            it), and any permissions wider than ``cache_storage_mode`` are
-            tightened.
+            owner read, write and execute. On POSIX, if the mode is owner-only
+            (such as ``0o700``), an existing directory must be owned by the
+            current user (as must a symlink pointing to it), and any
+            permissions wider than ``cache_storage_mode`` are tightened. If
+            the mode grants group or other access (such as ``0o770``), a
+            directory owned by another user can be shared when its group is
+            one of the current user's groups and its permissions are not
+            wider than ``cache_storage_mode``.
         cache_metadata_name: str (optional)
             Name of the file holding the cache metadata inside each cache
             storage directory, "cache" by default. With ``same_names=True``
