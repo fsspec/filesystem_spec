@@ -1210,6 +1210,54 @@ def test_buffered_readuntil_delimiters(
         assert stream.tell() == position
 
 
+@pytest.mark.parametrize("method", ["readinto", "readinto1"])
+@pytest.mark.parametrize("shape", [(0, 2), (2, 0)])
+@pytest.mark.parametrize("position", [0, 3, 8])
+def test_buffered_readinto_empty_multidimensional(m, method, shape, position):
+    content = b"abcdef"
+    m.pipe_file("buffer", content)
+    target = np.empty(shape, dtype=np.uint64)
+    with AbstractBufferedFile(m, "buffer") as stream, io.BytesIO(content) as reference:
+        stream.seek(position)
+        reference.seek(position)
+        assert (
+            getattr(stream, method)(target) == getattr(reference, method)(target) == 0
+        )
+        assert stream.tell() == reference.tell()
+        assert stream.read() == reference.read()
+
+
+@pytest.mark.parametrize("method", ["readinto", "readinto1"])
+def test_http_readinto_empty_multidimensional(server, method):
+    fs = fsspec.filesystem("http", headers={"give_length": "true"})
+    with fs.open(server.realfile) as stream:
+        stream.seek(3)
+        assert getattr(stream, method)(np.empty((2, 0), dtype=np.uint64)) == 0
+        assert stream.tell() == 3
+        assert stream.read(7) == data[3:10]
+
+
+@pytest.mark.parametrize("method", ["readinto", "readinto1"])
+def test_buffered_readinto_empty_multidimensional_readonly(m, method):
+    m.pipe_file("buffer", b"abcdef")
+    target = np.empty((0, 2), dtype=np.uint64)
+    target.flags.writeable = False
+    with AbstractBufferedFile(m, "buffer") as stream:
+        with pytest.raises(TypeError):
+            getattr(stream, method)(target)
+        assert stream.tell() == 0
+        assert stream.read() == b"abcdef"
+
+
+@pytest.mark.parametrize("method", ["readinto", "readinto1"])
+def test_buffered_readinto_empty_multidimensional_closed(m, method):
+    m.pipe_file("buffer", b"abcdef")
+    stream = AbstractBufferedFile(m, "buffer")
+    stream.close()
+    with pytest.raises(ValueError, match="closed"):
+        getattr(stream, method)(np.empty((0, 2), dtype=np.uint64))
+
+
 @pytest.mark.parametrize("cache_type", ["none", "bytes", "readahead"])
 @pytest.mark.parametrize("method", ["readinto", "readinto1"])
 @pytest.mark.parametrize("position", [0, 13])
