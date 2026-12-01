@@ -39,6 +39,8 @@ Fixes
 - Do not send ``HTTPFileSystem`` ``client_kwargs`` basic auth to another origin
   after a redirect.
 
+- Accept ``recursive`` and copy folders and lists of paths in ``SMBFileSystem.copy`` (#2557).
+
 - Handle a single Path in the asynchronous methods like its string
   form, as the synchronous methods do
 
