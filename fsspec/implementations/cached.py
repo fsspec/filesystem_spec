@@ -443,8 +443,18 @@ class CachingFileSystem(ChainedFileSystem):
             size=size,
             **kwargs,
         )
-        if not (hasattr(f, "blocksize") and hasattr(f, "_fetch_range")):
-            f = _SeekReadFile(self.fs, path, f, block_size=block_size, size=size)
+        # a target file without block-wise reads is used as it is: blocks are
+        # fetched through the target filesystem, with the default block size
+        if not hasattr(f, "blocksize"):
+            f.blocksize = (
+                AbstractBufferedFile.DEFAULT_BLOCK_SIZE
+                if block_size in ("default", None)
+                else block_size
+            )
+        if not hasattr(f, "_fetch_range"):
+            f._fetch_range = lambda start, end: self.fs.cat_file(
+                path, start=start, end=end, **kwargs
+            )
 
         # set size if not already set
         if size is None:
@@ -508,7 +518,9 @@ class CachingFileSystem(ChainedFileSystem):
         except NameError:
             logger.debug("Cache save failed due to interpreter shutdown")
         close()
-        f.closed = True
+        # some target files, such as BytesIO, have a read-only ``closed``
+        with suppress(AttributeError):
+            f.closed = True
 
     def ls(self, path, detail=True, **kwargs):
         return self.fs.ls(path, detail, **kwargs)
@@ -636,22 +648,6 @@ class CachingFileSystem(ChainedFileSystem):
             ^ hash(self._mapper)
             ^ hash(self.target_protocol)
         )
-
-
-class _SeekReadFile(AbstractBufferedFile):
-    """Block-wise reads for a target file which only offers ``seek`` and ``read``"""
-
-    def __init__(self, fs, path, file, block_size=None, size=None):
-        self.file = file
-        super().__init__(fs, path, block_size=block_size, cache_type="none", size=size)
-
-    def _fetch_range(self, start, end):
-        self.file.seek(start)
-        return self.file.read(end - start)
-
-    def close(self):
-        super().close()
-        self.file.close()
 
 
 class WholeFileCacheFileSystem(CachingFileSystem):

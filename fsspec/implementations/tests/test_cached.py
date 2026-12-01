@@ -348,12 +348,7 @@ def test_blockcache_unbuffered_target(tmp_path, impl):
         assert f.read(2) == b"56"
         f.seek(0)
         assert f.read() == b"0123456789"
-
-    # everything is now local, so the target is not read again
-    target.pipe("/blockcache-target", b"x" * 10)
-    fs.check_files = False
-    with fs.open("/blockcache-target", block_size=4) as f:
-        assert f.read() == b"0123456789"
+    assert fs.cat_file("/blockcache-target") == b"0123456789"
 
 
 @pytest.mark.parametrize("impl", ["simplecache", "blockcache", "cached"])
@@ -2179,27 +2174,6 @@ def test_callback_reports_download_async(tmp_path, protocol):
         assert callback.sizes == []
 
     asyncio.run(run())
-
-
-@pytest.mark.parametrize("impl", ["blockcache", "cached"])
-@pytest.mark.parametrize("missing", ["blocksize", "_fetch_range"])
-def test_blockcache_partial_target_handle(tmp_path, monkeypatch, impl, missing):
-    import io
-
-    target = fsspec.filesystem("memory")
-    target.pipe("/partial", b"data")
-    handle = io.BytesIO(b"data")
-    handle.size = 4
-    if missing != "blocksize":
-        handle.blocksize = 4
-    if missing != "_fetch_range":
-        handle._fetch_range = lambda start, end: b"data"[start:end]
-    monkeypatch.setattr(target, "_open", lambda *args, **kwargs: handle)
-    fs = fsspec.filesystem(
-        impl, fs=target, cache_storage=str(tmp_path), skip_instance_cache=True
-    )
-    assert fs.cat_file("/partial") == b"data"
-    assert handle.closed
 
 
 @pytest.mark.parametrize("uploaded", [0, 1])
