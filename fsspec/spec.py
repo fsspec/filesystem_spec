@@ -2365,7 +2365,10 @@ class AbstractBufferedFile(io.IOBase):
 
         https://docs.python.org/3/library/io.html#io.RawIOBase.readinto
         """
-        out = memoryview(b).cast("B")
+        out = memoryview(b)
+        if not out.nbytes and not out.readonly:
+            return len(self.read(0))
+        out = out.cast("B")
         if out.readonly:
             self.read(0)
             raise TypeError("readinto() argument must be read-write bytes-like object")

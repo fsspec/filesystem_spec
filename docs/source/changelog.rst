@@ -20,6 +20,9 @@ Enhancements
 
 Fixes
 
+- Accept empty multidimensional writable buffers in buffered file ``readinto``
+  and ``readinto1`` calls without advancing the file position.
+
 - Keep failed whole-file cache refreshes eligible for retry instead of marking
   stale contents as current.
 
