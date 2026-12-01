@@ -399,6 +399,10 @@ class WebHDFS(AbstractFileSystem):
             raise OSError(f"WebHDFS failed to rename {path1!r} to {path2!r}")
 
     def rm(self, path, recursive=False, **kwargs):
+        if isinstance(path, list):
+            for p in path:
+                self.rm(p, recursive=recursive, **kwargs)
+            return
         response = self._call(
             "DELETE",
             method="delete",

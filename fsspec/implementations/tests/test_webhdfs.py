@@ -355,6 +355,30 @@ def test_delete_response_checked(monkeypatch):
     assert call.call_args.kwargs["recursive"] == "true"
 
 
+def test_rm_list_of_paths(monkeypatch):
+    """rm accepts a list of paths, as the base filesystem API does."""
+    from unittest.mock import Mock
+    from unittest.mock import call as mock_call
+
+    fs = object.__new__(WebHDFS)
+    response = Mock()
+    response.json.return_value = {"boolean": True}
+    call = Mock(return_value=response)
+    monkeypatch.setattr(fs, "_call", call)
+
+    fs.rm(["/a", "/b"], recursive=True)
+    assert call.call_args_list == [
+        mock_call("DELETE", method="delete", path="/a", recursive="true"),
+        mock_call("DELETE", method="delete", path="/b", recursive="true"),
+    ]
+
+    call.reset_mock()
+    fs.rm("/c")
+    call.assert_called_once_with(
+        "DELETE", method="delete", path="/c", recursive="false"
+    )
+
+
 def test_ls_file_keeps_its_name(monkeypatch):
     """LISTSTATUS on a file lists the file itself with an empty pathSuffix."""
     from unittest.mock import Mock
