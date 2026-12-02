@@ -456,7 +456,7 @@ class WebHDFile(AbstractBufferedFile):
             kwargs.pop("replication", None)
         self.permissions = kwargs.pop("permissions", 511)
         tempdir = kwargs.pop("tempdir")
-        if kwargs.pop("autocommit", False) is False:
+        if kwargs.pop("autocommit", False) is False and self.mode != "rb":
             self.target = self.path
             self.path = os.path.join(tempdir, str(uuid.uuid4()))
 
