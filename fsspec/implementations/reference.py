@@ -1255,7 +1255,20 @@ class ReferenceFileSystem(AsyncFileSystem):
             return super().find(
                 path, maxdepth=maxdepth, withdirs=withdirs, detail=detail, **kwargs
             )
-        if path:
+        # Preserve inline Parquet chunk metadata by listing through the reference index.
+        if maxdepth is not None:
+            if maxdepth < 1:
+                raise ValueError("maxdepth must be at least 1")
+            path = self._strip_protocol(path) if path else ""
+            prefix = f"{path}/" if path else ""
+            prefix_length = len(prefix)
+            r = sorted(
+                k
+                for k in self.references
+                if k == path
+                or (k.startswith(prefix) and k.count("/", prefix_length) < maxdepth)
+            )
+        elif path:
             path = self._strip_protocol(path)
             r = sorted(k for k in self.references if k.startswith(path))
         else:
