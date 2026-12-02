@@ -702,19 +702,26 @@ class WholeFileCacheFileSystem(CachingFileSystem):
             return fn[1] if isinstance(fn, tuple) else fn
 
         files = []
-        for fn0, fn1, of in zip(details, downfn0, open_files):
-            text_options = {}
-            if "b" not in open_files.mode:
-                text_options = {
-                    "encoding": of.encoding,
-                    "errors": of.errors,
-                    "newline": of.newline,
-                }
-            files.append(
-                open(
-                    firstpart(fn0) if fn0 else fn1, mode=open_files.mode, **text_options
+        with ExitStack() as stack:
+            for fn0, fn1, of in zip(details, downfn0, open_files):
+                text_options = {}
+                if "b" not in open_files.mode:
+                    text_options = {
+                        "encoding": of.encoding,
+                        "errors": of.errors,
+                        "newline": of.newline,
+                    }
+                files.append(
+                    stack.enter_context(
+                        open(
+                            firstpart(fn0) if fn0 else fn1,
+                            mode=open_files.mode,
+                            **text_options,
+                        )
+                    )
                 )
-            )
+            # All local readers opened: OpenFiles.__exit__ owns their cleanup.
+            stack.pop_all()
         return files
 
     def commit_many(self, open_files):

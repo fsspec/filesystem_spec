@@ -20,7 +20,8 @@ Enhancements
 
 Fixes
 
-- Honor encoding, error handling and newline options in cached batch text reads.
+- Honor encoding, error handling and newline options in cached batch text reads,
+  closing earlier readers if opening the batch fails.
 
 - Raise an error when WebHDFS refuses a delete instead of reporting success.
 - Keep failed whole-file cache refreshes eligible for retry instead of marking
