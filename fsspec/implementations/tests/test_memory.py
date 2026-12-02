@@ -886,6 +886,48 @@ def test_handle_buffers_share_storage(m):
     assert reader.read() == b"d"
 
 
+@pytest.mark.parametrize("view_mode", ["rb", "r+b"])
+@pytest.mark.parametrize("method", ["pipe_file", "open"])
+@pytest.mark.parametrize("transactional", [False, True])
+def test_overwrite_with_exported_view(m, view_mode, method, transactional):
+    m.pipe_file("file", b"old")
+    reader = m.open("file", "rb")
+    reader.seek(1)
+    exporter = m.open("file", view_mode)
+
+    def overwrite():
+        if method == "pipe_file":
+            m.pipe_file("file", b"replacement")
+        else:
+            with m.open("file", "wb") as writer:
+                writer.write(b"replacement")
+
+    with exporter.getbuffer() as view:
+        assert view.readonly == (view_mode == "rb")
+        if transactional:
+            with m.transaction:
+                overwrite()
+                assert m.cat_file("file") == b"old"
+            assert m.cat_file("file") == b"replacement"
+        else:
+            with pytest.raises(BufferError):
+                overwrite()
+            assert m.cat_file("file") == b"old"
+        assert view.tobytes() == b"old"
+        assert reader.getvalue() == b"old"
+        assert reader.tell() == 1
+
+    if not transactional:
+        overwrite()
+        assert m.cat_file("file") == b"replacement"
+        assert reader.tell() == 1
+        reader.seek(0)
+        assert reader.read() == b"replacement"
+    else:
+        # A transaction publishes another buffer without invalidating old handles.
+        assert reader.read() == b"ld"
+
+
 def test_handle_pickle_preserves_shared_content_and_separate_positions(m):
     m.pipe("file", b"abc")
     reader = m.open("file", "rb")

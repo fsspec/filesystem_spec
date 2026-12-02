@@ -27,6 +27,14 @@ class MemoryFileSystem(AbstractFileSystem):
     overwrite operations retain their private buffer until commit, which
     publishes a replacement without changing already-open handles. As before,
     closing a memory handle does not invalidate it or the stored data.
+
+    An exported ``getbuffer()`` view, including a read-only view, prevents
+    resizing the shared buffer until the view is released. Ordinary overwrite
+    via ``open(..., "wb")`` or ``pipe_file`` therefore raises ``BufferError``
+    while a view is alive, without replacing the stored buffer. After releasing
+    the view, overwrite succeeds and existing readers see the new contents.
+    Transactional overwrite can still commit a replacement with an active view;
+    that view and already-open handles continue to refer to the old buffer.
     """
 
     store: dict[str, Any] = {}  # shared by default
@@ -605,6 +613,11 @@ class _MemoryFileHandle(BufferedIOBase):
         return self._file.getvalue()
 
     def getbuffer(self):
+        """Export a view that prevents resizing until it is released.
+
+        This includes ordinary overwrite through another handle or ``pipe_file``.
+        A read-only handle returns a read-only view with the same lifetime rule.
+        """
         view = self._file.getbuffer()
         return view if self.writable() else view.toreadonly()
 
