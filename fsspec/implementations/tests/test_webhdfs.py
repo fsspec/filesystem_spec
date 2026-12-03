@@ -355,6 +355,79 @@ def test_delete_response_checked(monkeypatch):
     assert call.call_args.kwargs["recursive"] == "true"
 
 
+def test_rm_list_of_paths(monkeypatch):
+    """rm accepts a list of paths, as the base filesystem API does."""
+    from unittest.mock import Mock
+    from unittest.mock import call as mock_call
+
+    fs = object.__new__(WebHDFS)
+    response = Mock()
+    response.json.return_value = {"boolean": True}
+    call = Mock(return_value=response)
+    monkeypatch.setattr(fs, "_call", call)
+
+    fs.rm(["/a", "/b"], recursive=True)
+    assert call.call_args_list == [
+        mock_call("DELETE", method="delete", path="/a", recursive="true"),
+        mock_call("DELETE", method="delete", path="/b", recursive="true"),
+    ]
+
+    call.reset_mock()
+    fs.rm("/c")
+    call.assert_called_once_with(
+        "DELETE", method="delete", path="/c", recursive="false"
+    )
+
+
+def _fake_delete(existing):
+    """Mock _call for DELETE that reports False for paths already removed."""
+    from unittest.mock import Mock
+
+    def delete(op, method, path, recursive):
+        removed = {
+            p
+            for p in existing
+            if p == path or (recursive == "true" and p.startswith(path + "/"))
+        }
+        existing.difference_update(removed)
+        response = Mock()
+        response.json.return_value = {"boolean": bool(removed)}
+        return response
+
+    return Mock(side_effect=delete)
+
+
+def test_rm_list_duplicate_paths(monkeypatch):
+    """A path listed twice is deleted once and the rest of the list is reached."""
+    fs = object.__new__(WebHDFS)
+    existing = {"/other", "/last"}
+    call = _fake_delete(existing)
+    monkeypatch.setattr(fs, "_call", call)
+
+    fs.rm(["/other", "/other", "/last"])
+    assert [c.kwargs["path"] for c in call.call_args_list] == ["/other", "/last"]
+    assert not existing
+
+    with pytest.raises(FileNotFoundError, match="failed to delete"):
+        fs.rm(["/missing"])
+
+
+def test_rm_list_parent_and_child(monkeypatch):
+    """A child listed after its parent does not stop a recursive rm."""
+    fs = object.__new__(WebHDFS)
+    existing = {"/d", "/d/file", "/other"}
+    call = _fake_delete(existing)
+    monkeypatch.setattr(fs, "_call", call)
+
+    fs.rm(["/d", "/d/file", "/other"], recursive=True)
+    assert [c.kwargs["path"] for c in call.call_args_list] == [
+        "/d/file",
+        "/d",
+        "/other",
+    ]
+    assert not existing
+
+
 def test_ls_file_keeps_its_name(monkeypatch):
     """LISTSTATUS on a file lists the file itself with an empty pathSuffix."""
     from unittest.mock import Mock
