@@ -6,8 +6,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Thread
 from urllib.parse import parse_qs, urlsplit
 
-import fsspec
 import pytest
+
+import fsspec
 
 requests = pytest.importorskip("requests")
 
