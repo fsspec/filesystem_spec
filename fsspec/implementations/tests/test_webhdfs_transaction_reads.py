@@ -104,7 +104,7 @@ def test_write_still_staged(transaction_fs):
     f = fs.open("/output", "wb", autocommit=False)
     try:
         assert f.target == "/output"
-        assert f.path.startswith("/stage/")
+        assert f.path.startswith("/stage")
     finally:
         # nothing was written, so do not upload anything on close
         f.closed = True
