@@ -44,6 +44,11 @@ Fixes
 - Do not send ``HTTPFileSystem`` ``client_kwargs`` basic auth to another origin
   after a redirect.
 
+- Accept ``recursive`` and copy folders and lists of paths in ``SMBFileSystem.copy`` (#2557).
+  A single source path now follows the generic glob rules, so brackets in its
+  name form a pattern. To copy such a file by its literal name, pass both paths
+  as lists, e.g. ``fs.copy(["/share/a[1].txt"], ["/share/b.txt"])``.
+
 - Handle a single Path in the asynchronous methods like its string
   form, as the synchronous methods do
 

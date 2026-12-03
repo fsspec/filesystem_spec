@@ -124,6 +124,28 @@ def test_auto_mkdir(smb_params):
 
 
 @pytest.mark.flaky(max_runs=3, rerun_filter=delay_rerun)
+def test_copy(smb_params):
+    fsmb = fsspec.get_filesystem_class("smb")(**smb_params)
+    fsmb.mkdirs("/home/src/sub")
+    fsmb.pipe_file("/home/src/a.txt", b"a")
+    fsmb.pipe_file("/home/src/sub/b.txt", b"b")
+
+    fsmb.copy("/home/src/a.txt", "/home/a2.txt", recursive=False)
+    assert fsmb.cat_file("/home/a2.txt") == b"a"
+
+    fsmb.copy("/home/src", "/home/dst", recursive=True)
+    assert fsmb.find("/home/dst") == ["/home/dst/a.txt", "/home/dst/sub/b.txt"]
+    assert fsmb.cat_file("/home/dst/sub/b.txt") == b"b"
+
+    fsmb.mkdir("/home/flat")
+    fsmb.copy(["/home/src/a.txt", "/home/src/sub/b.txt"], "/home/flat/")
+    assert fsmb.find("/home/flat") == ["/home/flat/a.txt", "/home/flat/b.txt"]
+
+    for path in ["/home/src", "/home/dst", "/home/flat", "/home/a2.txt"]:
+        fsmb.rm(path, recursive=True)
+
+
+@pytest.mark.flaky(max_runs=3, rerun_filter=delay_rerun)
 def test_with_url(smb_params):
     if smb_params["port"] is None:
         smb_url = "smb://{username}:{password}@{host}/home/someuser.txt"

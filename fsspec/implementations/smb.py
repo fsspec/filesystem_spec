@@ -323,8 +323,11 @@ class SMBFileSystem(AbstractFileSystem):
             **kwargs,
         )
 
-    def copy(self, path1, path2, **kwargs):
-        """Copy within two locations in the same filesystem"""
+    def cp_file(self, path1, path2, **kwargs):
+        """Copy a file on the server, or create the folder for a copied folder"""
+        if self.isdir(path1):
+            self.makedirs(path2, exist_ok=True)
+            return
         wpath1 = _as_unc_path(self.host, path1)
         wpath2 = _as_unc_path(self.host, path2)
         if self.auto_mkdir:
