@@ -416,9 +416,24 @@ class LocalFileOpener(io.IOBase):
                 os.close(i)  # we want normal open and normal buffered file
                 self.temp = name
                 try:
-                    if "a" in self.mode and os.path.exists(self.path):
-                        shutil.copy2(self.path, name)
-                        self._original_mode = stat.S_IMODE(os.stat(name).st_mode)
+                    if "a" in self.mode:
+                        source = self.path
+                        transaction = (
+                            self.fs._transaction if self.fs is not None else None
+                        )
+                        if transaction is not None:
+                            for previous in reversed(transaction.files):
+                                if previous.path == self.path:
+                                    source = previous.temp
+                                    self._original_mode = previous._original_mode
+                                    break
+                        if os.path.exists(source):
+                            if source == self.path:
+                                self._original_mode = stat.S_IMODE(
+                                    os.stat(source).st_mode
+                                )
+                            # Keep mkstemp's private, writable permissions until commit.
+                            shutil.copyfile(source, name)
                     self.f = open(name, mode=self.mode)
                 except BaseException:
                     os.remove(name)

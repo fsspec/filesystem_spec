@@ -1240,7 +1240,7 @@ def test_copy_errors(tmpdir):
         ]
 
 
-@pytest.mark.parametrize("mode", ["a", "ab"])
+@pytest.mark.parametrize("mode", ["a", "ab", "a+", "a+b"])
 @pytest.mark.parametrize("existing", [False, True])
 @pytest.mark.parametrize("rollback", [False, True])
 def test_transaction_append(tmp_path, mode, existing, rollback):
@@ -1248,13 +1248,20 @@ def test_transaction_append(tmp_path, mode, existing, rollback):
     original = b"original" if existing else b""
     if existing:
         path.write_bytes(original)
-        path.chmod(0o600)
+        path.chmod(0o700)
     fs = LocalFileSystem()
 
     with pytest.raises(RuntimeError, match="abort") if rollback else nullcontext():
         with fs.transaction as transaction:
             with fs.open(path, mode) as f:
+                assert f.tell() == len(original)
+                if "+" in mode:
+                    assert f.read() == (b"" if "b" in mode else "")
                 f.write(b" appended" if "b" in mode else " appended")
+                if "+" in mode:
+                    f.seek(0)
+                    expected = original + b" appended"
+                    assert f.read() == (expected if "b" in mode else expected.decode())
             temp = transaction.files[-1].temp
             assert path.exists() == existing
             if existing:
@@ -1265,9 +1272,125 @@ def test_transaction_append(tmp_path, mode, existing, rollback):
     assert path.exists() == (existing or not rollback)
     if path.exists():
         assert path.read_bytes() == original + (b"" if rollback else b" appended")
-        if existing and not WIN:
-            assert path.stat().st_mode & 0o777 == 0o600
+        if not WIN:
+            expected_mode = 0o700 if existing else 0o666 & ~get_umask(0o666)
+            assert path.stat().st_mode & 0o777 == expected_mode
     assert not Path(temp).exists()
+
+
+@pytest.mark.parametrize("first_mode", ["wb", "ab", "a+b"])
+@pytest.mark.parametrize("existing", [False, True])
+@pytest.mark.parametrize("rollback", [False, True])
+def test_transaction_append_reuses_latest_write(
+    tmp_path, first_mode, existing, rollback
+):
+    path = tmp_path / "append.bin"
+    original = b"original" if existing else b""
+    if existing:
+        path.write_bytes(original)
+        path.chmod(0o700)
+    fs = LocalFileSystem()
+    expected = (original if "a" in first_mode else b"") + b"123"
+
+    with pytest.raises(RuntimeError, match="abort") if rollback else nullcontext():
+        with fs.transaction as transaction:
+            for mode, data in [(first_mode, b"1"), ("ab", b"2"), ("a+b", b"3")]:
+                with fs.open(path, mode) as f:
+                    f.write(data)
+                # A different path must not become the source for the next append.
+                with fs.open(tmp_path / "other.bin", "wb") as f:
+                    f.write(b"other")
+            temps = [f.temp for f in transaction.files]
+            assert path.exists() == existing
+            if existing:
+                assert path.read_bytes() == original
+            if rollback:
+                raise RuntimeError("abort")
+
+    assert path.exists() == (existing or not rollback)
+    if path.exists():
+        assert path.read_bytes() == (original if rollback else expected)
+        if not WIN:
+            preserved = existing and (rollback or "a" in first_mode)
+            expected_mode = 0o700 if preserved else 0o666 & ~get_umask(0o666)
+            assert path.stat().st_mode & 0o777 == expected_mode
+    assert all(not Path(temp).exists() for temp in temps)
+
+
+@pytest.mark.parametrize("original_mode", [0o444, 0o644])
+def test_transaction_append_keeps_temp_private(tmp_path, original_mode):
+    path = tmp_path / "append.bin"
+    path.write_bytes(b"original")
+    path.chmod(original_mode)
+    fs = LocalFileSystem()
+    try:
+        with pytest.raises(RuntimeError, match="abort"), fs.transaction as transaction:
+            with fs.open(path, "ab") as f:
+                f.write(b" appended")
+            temp = Path(transaction.files[-1].temp)
+            if not WIN:
+                assert temp.stat().st_mode & 0o777 == 0o600
+            assert temp.stat().st_mode & 0o200
+            assert path.read_bytes() == b"original"
+            raise RuntimeError("abort")
+        assert not temp.exists()
+        assert path.read_bytes() == b"original"
+    finally:
+        path.chmod(0o600)
+
+
+def test_transaction_append_readonly_open_failure_cleans_temp(tmp_path, monkeypatch):
+    path = tmp_path / "append.bin"
+    path.write_bytes(b"original")
+    path.chmod(0o444)
+    staging = tmp_path / "staging"
+    staging.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(staging))
+    original_open = open
+
+    def fail_staged_open(name, *args, **kwargs):
+        if Path(name).parent == staging:
+            raise OSError("staged open failed")
+        return original_open(name, *args, **kwargs)
+
+    monkeypatch.setattr(
+        "fsspec.implementations.local.open", fail_staged_open, raising=False
+    )
+    fs = LocalFileSystem()
+    try:
+        with pytest.raises(OSError, match="staged open failed"), fs.transaction:
+            fs.open(path, "ab")
+        assert list(staging.iterdir()) == []
+        assert path.read_bytes() == b"original"
+    finally:
+        path.chmod(0o600)
+
+
+@pytest.mark.parametrize("rollback", [False, True])
+@pytest.mark.parametrize("existing", [False, True])
+def test_transaction_gzip_append(tmp_path, existing, rollback):
+    path = tmp_path / "records.gz"
+    original = "initial café\n" if existing else ""
+    if existing:
+        with gzip.open(path, "wt", encoding="utf-8") as f:
+            f.write(original)
+    before = path.read_bytes() if existing else None
+    fs = LocalFileSystem()
+    with pytest.raises(RuntimeError, match="abort") if rollback else nullcontext():
+        with fs.transaction as transaction:
+            with fs.open(path, "at", compression="gzip", encoding="utf-8") as f:
+                f.write("追加\n")
+            staged = transaction.files[-1].temp
+            assert (path.read_bytes() if path.exists() else None) == before
+            if rollback:
+                raise RuntimeError("abort")
+    assert not Path(staged).exists()
+    assert path.exists() == (existing or not rollback)
+    if path.exists():
+        with gzip.open(path, "rt", encoding="utf-8") as f:
+            assert f.read() == original + ("" if rollback else "追加\n")
+    if existing and rollback:
+        assert path.read_bytes() == before
 
 
 def test_transaction_append_open_failure_cleans_temp(tmp_path, monkeypatch):
