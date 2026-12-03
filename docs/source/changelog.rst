@@ -20,6 +20,9 @@ Enhancements
 
 Fixes
 
+- Honor encoding, error handling and newline options in cached batch text reads,
+  closing earlier readers if opening the batch fails.
+
 - Measure directory listing cache expiry with a monotonic clock so system clock
   changes do not expire fresh listings or extend stale ones (#2330).
 - Reject writes through read-only memory file handles (#2193).
@@ -42,6 +45,11 @@ Fixes
 
 - Do not send ``HTTPFileSystem`` ``client_kwargs`` basic auth to another origin
   after a redirect.
+
+- Accept ``recursive`` and copy folders and lists of paths in ``SMBFileSystem.copy`` (#2557).
+  A single source path now follows the generic glob rules, so brackets in its
+  name form a pattern. To copy such a file by its literal name, pass both paths
+  as lists, e.g. ``fs.copy(["/share/a[1].txt"], ["/share/b.txt"])``.
 
 - Handle a single Path in the asynchronous methods like its string
   form, as the synchronous methods do
