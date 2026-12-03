@@ -1,7 +1,8 @@
 import os
 
-import fsspec
 import pytest
+
+import fsspec
 
 if os.environ.get("FSSPEC_TEST_GITHUB_LIVE") != "1":
     pytest.skip(
