@@ -397,6 +397,7 @@ class LocalFileOpener(io.IOBase):
         self.mode = mode
         self.fs = fs
         self.f = None
+        self._raw_file = None
         self.autocommit = autocommit
         self._original_mode = None
         self.compression = get_compression(path, compression)
@@ -407,9 +408,6 @@ class LocalFileOpener(io.IOBase):
         if self.f is None or self.f.closed:
             if self.autocommit or ("w" not in self.mode and "a" not in self.mode):
                 self.f = open(self.path, mode=self.mode)
-                if self.compression:
-                    compress = compr[self.compression]
-                    self.f = compress(self.f, mode=self.mode)
             else:
                 # TODO: check if path is writable?
                 i, name = tempfile.mkstemp()
@@ -423,7 +421,12 @@ class LocalFileOpener(io.IOBase):
                         )
                         if transaction is not None:
                             for previous in reversed(transaction.files):
-                                if previous.path == self.path:
+                                if previous.path == self.path and os.path.exists(
+                                    previous.temp
+                                ):
+                                    # Closed wrappers may leave the raw file buffered.
+                                    if not previous.closed:
+                                        previous.flush()
                                     source = previous.temp
                                     self._original_mode = previous._original_mode
                                     break
@@ -437,6 +440,15 @@ class LocalFileOpener(io.IOBase):
                     self.f = open(name, mode=self.mode)
                 except BaseException:
                     os.remove(name)
+                    raise
+            if self.compression:
+                self._raw_file = self.f
+                try:
+                    self.f = compr[self.compression](self.f, mode=self.mode)
+                except BaseException:
+                    self._raw_file.close()
+                    if not self.autocommit and ("w" in self.mode or "a" in self.mode):
+                        os.remove(self.temp)
                     raise
             if "r" in self.mode:
                 self.size = self.f.seek(0, 2)
@@ -453,6 +465,7 @@ class LocalFileOpener(io.IOBase):
 
     def __setstate__(self, state):
         self.f = None
+        self._raw_file = None
         loc = state.pop("loc", None)
         self.__dict__.update(state)
         if "r" in state["mode"]:
@@ -463,6 +476,7 @@ class LocalFileOpener(io.IOBase):
     def __getstate__(self):
         d = self.__dict__.copy()
         d.pop("f")
+        d.pop("_raw_file", None)
         if "r" in self.mode:
             d["loc"] = self.f.tell()
         else:
@@ -473,20 +487,25 @@ class LocalFileOpener(io.IOBase):
     def commit(self):
         if self.autocommit:
             raise RuntimeError("Can only commit if not already set to autocommit")
-        if not self.f.closed:
-            # a compression wrapper (e.g., GzipFile) does not close the file
-            # object it was given, so buffered bytes and any trailer may still
-            # be pending here. Windows also refuses to rename an open file.
-            self.f.close()
+        # Compression wrappers do not always close their underlying file.
+        # Close both before moving the staged file, including on Windows.
+        self.close()
+        copied = False
+
+        def copy_file(source, destination):
+            nonlocal copied
+            shutil.copyfile(source, destination)
+            copied = True
+            shutil.copystat(source, destination)
+
         try:
-            shutil.move(self.temp, self.path)
-        except PermissionError as e:
-            # shutil.move raises PermissionError if os.rename
-            # and the default copy2 fallback with shutil.copystats fail.
-            # The file should be there nonetheless, but without copied permissions.
-            # If it doesn't exist, there was no permission to create the file.
-            if not os.path.exists(self.path):
-                raise e
+            shutil.move(self.temp, self.path, copy_function=copy_file)
+        except PermissionError:
+            # Only tolerate metadata failure after the data was copied.
+            # An existing destination alone does not prove a successful copy.
+            if not copied:
+                raise
+            os.remove(self.temp)
         else:
             # If PermissionError is not raised, permissions can be set.
             try:
@@ -500,9 +519,10 @@ class LocalFileOpener(io.IOBase):
     def discard(self):
         if self.autocommit:
             raise RuntimeError("Cannot discard if set to autocommit")
-        if not self.f.closed:
-            self.f.close()
-        os.remove(self.temp)
+        try:
+            self.close()
+        finally:
+            os.remove(self.temp)
 
     def readable(self) -> bool:
         return True
@@ -532,7 +552,12 @@ class LocalFileOpener(io.IOBase):
         return self.f.readlines(*args, **kwargs)
 
     def close(self):
-        return self.f.close()
+        try:
+            if self.f is not None:
+                return self.f.close()
+        finally:
+            if self._raw_file is not None:
+                self._raw_file.close()
 
     def truncate(self, size=None) -> int:
         return self.f.truncate(size)

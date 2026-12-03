@@ -660,11 +660,15 @@ def test_multiple_filesystems_use_umask_cache(tmpdir):
 
 
 @pytest.mark.skipif(WIN, reason="Windows does not support cross-device link")
-def test_transaction_cross_device_but_mock_temp_dir_on_wrong_device(tmpdir):
+def test_transaction_cross_device_but_mock_temp_dir_on_wrong_device(
+    tmpdir, monkeypatch
+):
     # If the temporary file for a transaction is not on the correct device,
     # os.rename in shutil.move will raise EXDEV and lookup('chmod') will raise
     # a PermissionError.
     fs = LocalFileSystem()
+    staging = tmpdir.mkdir("staging")
+    monkeypatch.setattr(tempfile, "tempdir", str(staging))
     with (
         patch(
             "os.rename",
@@ -677,6 +681,8 @@ def test_transaction_cross_device_but_mock_temp_dir_on_wrong_device(tmpdir):
     ):
         with fs.transaction, fs.open(tmpdir + "/afile", "wb") as f:
             f.write(b"data")
+    assert (tmpdir / "afile").read_binary() == b"data"
+    assert not staging.listdir()
 
 
 def test_make_path_posix():
@@ -1368,29 +1374,66 @@ def test_transaction_append_readonly_open_failure_cleans_temp(tmp_path, monkeypa
 
 @pytest.mark.parametrize("rollback", [False, True])
 @pytest.mark.parametrize("existing", [False, True])
-def test_transaction_gzip_append(tmp_path, existing, rollback):
-    path = tmp_path / "records.gz"
+@pytest.mark.parametrize("mode", ["at", "ab"])
+@pytest.mark.parametrize("append_count", [1, 2, 3, 4, 8])
+@pytest.mark.parametrize("codec", ["gzip", "bz2", "lzma", "xz", "zstd"])
+def test_transaction_compressed_append(
+    tmp_path, existing, rollback, mode, append_count, codec
+):
+    if codec not in compression.compr:
+        pytest.skip(f"{codec} is not installed")
+    compressor = compression.compr[codec]
+    path = tmp_path / "records"
     original = "initial café\n" if existing else ""
     if existing:
-        with gzip.open(path, "wt", encoding="utf-8") as f:
-            f.write(original)
+        with path.open("wb") as raw, compressor(raw, mode="wb") as f:
+            f.write(original.encode("utf-8"))
     before = path.read_bytes() if existing else None
+    chunks = [f"追加 {index}\n" for index in range(append_count)]
     fs = LocalFileSystem()
     with pytest.raises(RuntimeError, match="abort") if rollback else nullcontext():
         with fs.transaction as transaction:
-            with fs.open(path, "at", compression="gzip", encoding="utf-8") as f:
-                f.write("追加\n")
-            staged = transaction.files[-1].temp
-            assert (path.read_bytes() if path.exists() else None) == before
+            for chunk in chunks:
+                kwargs = {"encoding": "utf-8"} if "t" in mode else {}
+                with fs.open(path, mode, compression=codec, **kwargs) as f:
+                    f.write(chunk if "t" in mode else chunk.encode("utf-8"))
+                assert (path.read_bytes() if path.exists() else None) == before
+            staged = [Path(f.temp) for f in transaction.files]
             if rollback:
                 raise RuntimeError("abort")
-    assert not Path(staged).exists()
+    assert all(not temp.exists() for temp in staged)
     assert path.exists() == (existing or not rollback)
     if path.exists():
-        with gzip.open(path, "rt", encoding="utf-8") as f:
-            assert f.read() == original + ("" if rollback else "追加\n")
+        with path.open("rb") as raw, compressor(raw, mode="rb") as f:
+            assert f.read().decode("utf-8") == original + (
+                "" if rollback else "".join(chunks)
+            )
     if existing and rollback:
         assert path.read_bytes() == before
+
+
+def test_transaction_gzip_append_flush_failure_cleans_temp(tmp_path, monkeypatch):
+    path = tmp_path / "records.gz"
+    original = gzip.compress(b"original")
+    path.write_bytes(original)
+    staging = tmp_path / "staging"
+    staging.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(staging))
+    fs = LocalFileSystem()
+
+    def fail_flush():
+        raise OSError("staged flush failed")
+
+    with pytest.raises(OSError, match="staged flush failed"):
+        with fs.transaction as transaction:
+            with fs.open(path, "ab", compression="gzip") as f:
+                f.write(b" appended")
+            monkeypatch.setattr(transaction.files[-1], "flush", fail_flush)
+            fs.open(path, "ab", compression="gzip")
+
+    assert path.read_bytes() == original
+    assert list(staging.iterdir()) == []
+    assert not fs._intrans
 
 
 def test_transaction_append_open_failure_cleans_temp(tmp_path, monkeypatch):
@@ -1402,6 +1445,128 @@ def test_transaction_append_open_failure_cleans_temp(tmp_path, monkeypatch):
         with fs.transaction:
             fs.open(tmp_path, "ab")
     assert list(staging.iterdir()) == []
+
+
+@pytest.mark.parametrize("finalize", ["commit", "discard"])
+def test_transaction_append_after_manual_finalize(tmp_path, finalize):
+    path = tmp_path / "append.bin"
+    path.write_bytes(b"original")
+    fs = LocalFileSystem()
+    with fs.open(path, "ab", autocommit=False) as f:
+        f.write(b"first")
+    getattr(f, finalize)()
+    with fs.open(path, "ab", autocommit=False) as f:
+        f.write(b"second")
+    f.commit()
+    assert (
+        path.read_bytes()
+        == b"original" + (b"first" if finalize == "commit" else b"") + b"second"
+    )
+    assert not Path(f.temp).exists()
+
+
+def test_transaction_append_failed_move_is_not_success(tmp_path, monkeypatch):
+    path = tmp_path / "append.bin"
+    path.write_bytes(b"original")
+    staging = tmp_path / "staging"
+    staging.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(staging))
+
+    def fail_move(*args, **kwargs):
+        raise PermissionError("destination is not writable")
+
+    monkeypatch.setattr("shutil.move", fail_move)
+    fs = LocalFileSystem()
+    with pytest.raises(PermissionError, match="destination is not writable"):
+        with fs.transaction:
+            with fs.open(path, "ab") as f:
+                f.write(b" appended")
+    assert path.read_bytes() == b"original"
+    assert list(staging.iterdir()) == []
+    assert not fs._intrans
+
+
+@pytest.mark.parametrize("codec", ["gzip", "bz2", "lzma"])
+@pytest.mark.parametrize("mode", ["wb", "ab"])
+@pytest.mark.parametrize("existing", [False, True])
+@pytest.mark.parametrize("rollback", [False, True])
+def test_compressed_local_opener_deferred(tmp_path, codec, mode, existing, rollback):
+    native = pytest.importorskip(codec)
+    path = tmp_path / "record"
+    original = b"original" if existing else b""
+    if existing:
+        with native.open(path, "wb") as f:
+            f.write(original)
+    before = path.read_bytes() if existing else None
+    f = LocalFileOpener(str(path), mode, autocommit=False, compression=codec)
+    try:
+        with f:
+            f.write(b" appended")
+        assert (path.read_bytes() if path.exists() else None) == before
+        getattr(f, "discard" if rollback else "commit")()
+        assert not Path(f.temp).exists()
+        assert path.exists() == (existing or not rollback)
+        if path.exists():
+            with native.open(path, "rb") as stream:
+                expected = (
+                    original
+                    if rollback
+                    else (original if "a" in mode else b"") + b" appended"
+                )
+                assert stream.read() == expected
+    finally:
+        f.close()
+        Path(f.temp).unlink(missing_ok=True)
+
+
+def test_compressed_local_opener_pickle(tmp_path):
+    path = tmp_path / "record.gz"
+    path.write_bytes(gzip.compress(b"original"))
+    with LocalFileOpener(str(path), "rb", compression="gzip") as f:
+        assert f.read(3) == b"ori"
+        with pickle.loads(pickle.dumps(f)) as restored:
+            assert restored.read() == b"ginal"
+
+
+@pytest.mark.parametrize("mode", ["wb", "ab"])
+def test_compressed_local_opener_open_failure_cleans_temp(tmp_path, monkeypatch, mode):
+    path = tmp_path / "record"
+    path.write_bytes(b"original")
+    staging = tmp_path / "staging"
+    staging.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(staging))
+
+    def fail_compression(*args, **kwargs):
+        raise OSError("compression open failed")
+
+    monkeypatch.setitem(compression.compr, "failing", fail_compression)
+    with pytest.raises(OSError, match="compression open failed"):
+        LocalFileOpener(str(path), mode, autocommit=False, compression="failing")
+    assert path.read_bytes() == b"original"
+    assert list(staging.iterdir()) == []
+
+
+def test_compressed_local_opener_discard_close_failure(tmp_path, monkeypatch):
+    path = tmp_path / "record.gz"
+    original = gzip.compress(b"original")
+    path.write_bytes(original)
+    f = LocalFileOpener(str(path), "ab", autocommit=False, compression="gzip")
+    close = f.f.close
+
+    def fail_close():
+        close()
+        raise OSError("compression close failed")
+
+    try:
+        with monkeypatch.context() as patcher:
+            patcher.setattr(f.f, "close", fail_close)
+            with pytest.raises(OSError, match="compression close failed"):
+                f.discard()
+        assert not Path(f.temp).exists()
+        assert path.read_bytes() == original
+    finally:
+        f.close()
+        Path(f.temp).unlink(missing_ok=True)
 
 
 def test_transaction(tmpdir):
