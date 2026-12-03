@@ -20,6 +20,7 @@ Enhancements
 
 Fixes
 
+- Reject writes through read-only memory file handles (#2193).
 - Raise an error when WebHDFS refuses a delete instead of reporting success.
 - Keep failed whole-file cache refreshes eligible for retry instead of marking
   stale contents as current.
