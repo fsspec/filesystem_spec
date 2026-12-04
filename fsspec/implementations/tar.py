@@ -167,9 +167,11 @@ class TarFileSystem(AbstractArchiveFileSystem):
     def _link_target_size(self, ti):
         seen = set()
         while ti.islnk() or ti.issym():
-            if ti.name in seen:
+            # A hard link can refer to an earlier member with the same name.
+            # Only revisiting the same header indicates a cycle.
+            if ti.offset in seen:
                 return 0
-            seen.add(ti.name)
+            seen.add(ti.offset)
             try:
                 ti = self.tar._find_link_target(ti)
             except KeyError:
