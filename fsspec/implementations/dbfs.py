@@ -178,11 +178,15 @@ class DatabricksFileSystem(AbstractFileSystem):
 
         Parameters
         ----------
-        path: str
+        path: str or list of str
             Absolute path what to remove
         recursive: bool
             Recursively delete all files in a folder.
         """
+        if isinstance(path, list):
+            for p in path:
+                self.rm(p, recursive=recursive, **kwargs)
+            return
         while True:
             try:
                 self._send_to_api(
