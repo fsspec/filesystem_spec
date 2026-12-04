@@ -445,9 +445,7 @@ def _root_prefix_candidates(
     seps = "/\\" if os.sep != "/" else "/"
     root_str = os.fspath(root)
     root_parts = (
-        root_str.replace("\\", "/").split("/")
-        if os.sep != "/"
-        else root_str.split("/")
+        root_str.replace("\\", "/").split("/") if os.sep != "/" else root_str.split("/")
     )
     # Only allow ``root_abs`` as a fast-path prefix when ``root`` itself does
     # not contain ``..`` segments that could cross a symlink.
@@ -517,9 +515,7 @@ def _dotdot_prefixes(
         return prefixes
 
     parts = (
-        path_str.replace("\\", "/").split("/")
-        if os.sep != "/"
-        else path_str.split("/")
+        path_str.replace("\\", "/").split("/") if os.sep != "/" else path_str.split("/")
     )
     prefixes = []
     acc = []
