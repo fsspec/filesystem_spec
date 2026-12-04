@@ -31,6 +31,8 @@ jobs:
 
     env:
       CIRUN: true
+      # used by test_github.py; anonymous calls run into the rate limit
+      GITHUB_TOKEN: ${{ github.token }}
 
     steps:
       - name: Checkout
