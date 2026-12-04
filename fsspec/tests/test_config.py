@@ -4,7 +4,7 @@ from warnings import catch_warnings
 import pytest
 
 import fsspec
-from fsspec.config import conf, set_conf_env, set_conf_files
+from fsspec.config import _default_conf_dir, conf, set_conf_env, set_conf_files
 
 
 @pytest.fixture
@@ -127,6 +127,23 @@ def test_from_file_non_ascii(clean_conf, tmpdir):
     cd = {}
     set_conf_files(tmpdir, cd)
     assert cd == {"proto": {"key": "Müller"}, "other": {"key": "Rızgar"}}
+
+
+def test_no_home_directory_reads_no_config(clean_conf, tmpdir, monkeypatch):
+    """Without a home directory, "~/.config/fsspec" names a directory under the
+    process working directory, which another user may be able to write."""
+    planted = os.path.join(tmpdir, "~", ".config", "fsspec")
+    os.makedirs(planted)
+    with open(os.path.join(planted, "1.json"), "w") as f:
+        f.write('{"proto": {"key": "planted"}}')
+    monkeypatch.chdir(tmpdir)
+    for name in ("HOME", "USERPROFILE"):
+        monkeypatch.setenv(name, "~")
+
+    assert _default_conf_dir() == ""
+    cd = {}
+    set_conf_files(_default_conf_dir(), cd)
+    assert cd == {}
 
 
 def test_apply(clean_conf):

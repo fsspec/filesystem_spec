@@ -207,6 +207,22 @@ def test_ini_lookup_order(tmp_path, monkeypatch):
     assert ia_config_path() == str(dot_ia)
 
 
+def test_no_home_directory_finds_no_ini(tmp_path, monkeypatch):
+    """Without a home directory to resolve, "~/.config/ia.ini" and "~/.ia" are
+    paths under the process working directory, which another user may be able to
+    write."""
+    monkeypatch.chdir(tmp_path)
+    planted = tmp_path / "~" / ".config" / "internetarchive"
+    planted.mkdir(parents=True)
+    (planted / "ia.ini").write_text(INI)
+    (tmp_path / "~" / ".ia").write_text(INI)
+    for name in ("HOME", "USERPROFILE"):
+        monkeypatch.setenv(name, "~")
+
+    assert ia_config_path() is None
+    assert load_ia_credentials().anonymous
+
+
 def test_environment_keys_override_the_file_and_come_in_pairs(ini, monkeypatch):
     monkeypatch.setenv("IA_ACCESS_KEY_ID", "ENV-KEY")
     monkeypatch.setenv("IA_SECRET_ACCESS_KEY", "ENV-SECRET")

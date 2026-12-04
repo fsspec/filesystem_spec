@@ -16,7 +16,7 @@ except ImportError:  # not Windows
     msvcrt = None
 
 from .. import AbstractFileSystem
-from ..utils import infer_storage_options
+from ..utils import home_dir, infer_storage_options
 
 logger = logging.getLogger("fsspec.sftp")
 
@@ -199,7 +199,8 @@ class SFTPFileSystem(AbstractFileSystem):
             ``~/.ssh/known_hosts``, like ``UserKnownHostsFile`` of OpenSSH.
             It is only written by the ``"auto_add"`` policy, with one line
             added at the end. It has to exist, unless the policy adds keys,
-            which creates it.
+            which creates it. Give one when there is no home directory to
+            resolve, as then the default is not read at all.
             paramiko ignores patterns such as ``*.example.com``.
         ssh_kwargs: dict
             Parameters passed on to connection. See details in
@@ -245,7 +246,14 @@ class SFTPFileSystem(AbstractFileSystem):
         # paramiko calls the file of the user "system host keys". Not
         # load_host_keys(): paramiko would then rewrite the whole file whenever
         # the policy accepts a key.
-        path = self.known_hosts or os.path.expanduser("~/.ssh/known_hosts")
+        path = self.known_hosts
+        if path is None:
+            if home_dir() is None:
+                # Without a home directory the default name stays relative to
+                # the working directory, where the host keys of whoever can
+                # write there would be trusted.
+                return
+            path = os.path.expanduser("~/.ssh/known_hosts")
         try:
             # with a file name, paramiko raises when it cannot read the file
             self.client.load_system_host_keys(path)

@@ -27,6 +27,18 @@ DEFAULT_BLOCK_SIZE = 5 * 2**20
 T = TypeVar("T")
 
 
+def home_dir() -> str | None:
+    """The user's home directory, or None when there is none to resolve.
+
+    ``os.path.expanduser`` returns a "~" path unchanged when neither the
+    environment nor the password database names a home directory, so a default
+    location meant to sit under it would be read from the process working
+    directory instead.
+    """
+    home = os.path.expanduser("~")
+    return home if os.path.isabs(home) else None
+
+
 def _unquote_userinfo(value: str) -> str:
     # Percent-decode userinfo; keep the raw value on any decode error (all-or-nothing).
     try:

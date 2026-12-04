@@ -44,6 +44,10 @@ Fixes
 - Do not send ``HTTPFileSystem`` ``client_kwargs`` basic auth to another origin
   after a redirect.
 
+- Skip the ``~``-relative default locations of the fsspec config, the Internet
+  Archive ``ia.ini`` and the SFTP ``known_hosts`` file when there is no home
+  directory to resolve, instead of reading them from the working directory.
+
 - Accept ``recursive`` and copy folders and lists of paths in ``SMBFileSystem.copy`` (#2557).
   A single source path now follows the generic glob rules, so brackets in its
   name form a pattern. To copy such a file by its literal name, pass both paths

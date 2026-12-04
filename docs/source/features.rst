@@ -371,7 +371,9 @@ the dictionary ``fsspec.config.conf``.
 
 Files are stored in the directory pointed to by ``FSSPEC_CONFIG_DIR``,
 ``~/.config/fsspec/`` by default. Set ``FSSPEC_CONFIG_DIR`` before importing
-``fsspec`` to read configuration from a different directory. All \*.ini and
+``fsspec`` to read configuration from a different directory. There is no
+default directory, and so no config file, when there is no home directory to
+resolve. All \*.ini and
 \*.json files will be loaded as UTF-8, parsed from their respective formats and fed into the config dict
 at import time. For example, if there is a file "~/.config/fsspec/conf.json"
 containing
