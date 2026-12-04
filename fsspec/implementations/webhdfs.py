@@ -291,7 +291,9 @@ class WebHDFS(AbstractFileSystem):
         infos = out.json()["FileStatuses"]["FileStatus"]
         for info in infos:
             self._process_info(info)
-            info["name"] = path.rstrip("/") + "/" + info["pathSuffix"]
+            # LISTSTATUS on a file returns that file with an empty pathSuffix
+            suffix = info["pathSuffix"]
+            info["name"] = path.rstrip("/") + "/" + suffix if suffix else path
         if detail:
             return sorted(infos, key=lambda i: i["name"])
         else:
@@ -392,15 +394,28 @@ class WebHDFS(AbstractFileSystem):
         self.mkdir(path)
 
     def mv(self, path1, path2, **kwargs):
-        self._call("RENAME", method="put", path=path1, destination=path2)
+        response = self._call("RENAME", method="put", path=path1, destination=path2)
+        if response.json()["boolean"] is not True:
+            raise OSError(f"WebHDFS failed to rename {path1!r} to {path2!r}")
 
     def rm(self, path, recursive=False, **kwargs):
-        self._call(
+        if isinstance(path, list):
+            # Drop duplicates and delete children before their parents, so a
+            # path removed earlier in the list is not reported as missing.
+            paths = dict.fromkeys(
+                self._strip_protocol(p).rstrip("/") or "/" for p in path
+            )
+            for p in sorted(paths, key=lambda s: s.count("/"), reverse=True):
+                self.rm(p, recursive=recursive, **kwargs)
+            return
+        response = self._call(
             "DELETE",
             method="delete",
             path=path,
             recursive="true" if recursive else "false",
         )
+        if response.json()["boolean"] is not True:
+            raise FileNotFoundError(f"WebHDFS failed to delete {path!r}")
 
     def rm_file(self, path, **kwargs):
         self.rm(path)

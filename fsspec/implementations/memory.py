@@ -1,10 +1,11 @@
 from __future__ import annotations
 
 import logging
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from errno import ENOTEMPTY
-from io import BytesIO
+from io import BufferedIOBase, BytesIO, UnsupportedOperation
 from pathlib import PurePath, PureWindowsPath
+from threading import RLock
 from typing import Any
 
 from fsspec import AbstractFileSystem
@@ -20,6 +21,20 @@ class MemoryFileSystem(AbstractFileSystem):
     By default, instances share a global in-memory filesystem. Pass
     ``global_store=False, skip_instance_cache=True`` to create a new instance
     with an independent store instead.
+
+    Opens have independent cursors and modes but share the stored buffer, so
+    reads observe subsequent writes and truncation. Transactional append and
+    overwrite operations retain their private buffer until commit, which
+    publishes a replacement without changing already-open handles. As before,
+    closing a memory handle does not invalidate it or the stored data.
+
+    An exported ``getbuffer()`` view, including a read-only view, prevents
+    resizing the shared buffer until the view is released. Ordinary overwrite
+    via ``open(..., "wb")`` or ``pipe_file`` therefore raises ``BufferError``
+    while a view is alive, without replacing the stored buffer. After releasing
+    the view, overwrite succeeds and existing readers see the new contents.
+    Transactional overwrite can still commit a replacement with an active view;
+    that view and already-open handles continue to refer to the old buffer.
     """
 
     store: dict[str, Any] = {}  # shared by default
@@ -112,6 +127,18 @@ class MemoryFileSystem(AbstractFileSystem):
             # Register every directory implied between ``path`` and ``name`` that
             # is within maxdepth, mirroring how walk() surfaces implied dirs.
             idx = name.rfind("/")
+            if maxdepth is not None:
+                # Start at the deepest ancestor that can appear in the result.
+                limit = name.find("/", len(prefix))
+                depth = 1
+                while limit >= 0 and depth + 1 <= maxdepth:
+                    next_limit = name.find("/", limit + 1)
+                    if next_limit < 0:
+                        break
+                    limit = next_limit
+                    depth += 1
+                if limit >= 0:
+                    idx = min(idx, limit)
             while idx > len(path):
                 parent = name[:idx]
                 if parent in dirs:
@@ -155,16 +182,17 @@ class MemoryFileSystem(AbstractFileSystem):
 
     def ls(self, path, detail=True, **kwargs):
         path = self._strip_protocol(path)
-        if path in self.store:
+        filelike = self.store.get(path)
+        if filelike is not None:
             # there is a key with this exact name
             if not detail:
                 return [path]
             return [
                 {
                     "name": path,
-                    "size": self.store[path].size,
+                    "size": filelike.size,
                     "type": "file",
-                    "created": self.store[path].created.timestamp(),
+                    "created": filelike.created.timestamp(),
                 }
             ]
         paths = set()
@@ -174,12 +202,15 @@ class MemoryFileSystem(AbstractFileSystem):
             if p2.startswith(starter):
                 if "/" not in p2[len(starter) :]:
                     # exact child
+                    filelike = self.store.get(p2)
+                    if filelike is None:
+                        continue  # removed since the keys were snapshotted
                     out.append(
                         {
                             "name": p2,
-                            "size": self.store[p2].size,
+                            "size": filelike.size,
                             "type": "file",
-                            "created": self.store[p2].created.timestamp(),
+                            "created": filelike.created.timestamp(),
                         }
                     )
                 elif len(p2) > len(starter):
@@ -223,6 +254,8 @@ class MemoryFileSystem(AbstractFileSystem):
             raise FileExistsError(path)
         if self._parent(path).strip("/") and self.isfile(self._parent(path)):
             raise NotADirectoryError(self._parent(path))
+        if not create_parents and not self.isdir(self._parent(path)):
+            raise FileNotFoundError(self._parent(path))
         if create_parents and self._parent(path).strip("/"):
             try:
                 self.mkdir(self._parent(path), create_parents, **kwargs)
@@ -311,31 +344,32 @@ class MemoryFileSystem(AbstractFileSystem):
                     # append to a copy so the store is unchanged until commit
                     f = MemoryFile(self, path, f.getvalue())
                     f.created = self.store[path].created
-                if "a" in mode:
-                    # position at the end of file
-                    f.seek(0, 2)
-                else:
-                    # position at the beginning of file
-                    f.seek(0)
-                return f
+                return _MemoryFileHandle(f, mode)
             elif "a" in mode:
                 # append modes create the file if it does not exist, matching
                 # builtin open() and LocalFileSystem
                 m = MemoryFile(self, path, kwargs.get("data"))
                 if not self._intrans:
                     m.commit()
-                # position at the end of file, like the existing-file path above
-                m.seek(0, 2)
-                return m
+                return _MemoryFileHandle(m, mode)
             else:
                 raise FileNotFoundError(path)
         elif mode in {"wb", "w+b", "xb", "x+b"}:
             if "x" in mode and self.exists(path):
                 raise FileExistsError
+            if "w" in mode and path in self.store and not self._intrans:
+                # Truncate the same buffer so already-open handles see the change.
+                m = self.store[path]
+                with m._lock:
+                    m.truncate(0)
+                    if kwargs.get("data"):
+                        m.seek(0)
+                        m.write(kwargs["data"])
+                return _MemoryFileHandle(m, mode)
             m = MemoryFile(self, path, kwargs.get("data"))
             if not self._intrans:
                 m.commit()
-            return m
+            return _MemoryFileHandle(m, mode)
         else:
             name = self.__class__.__name__
             raise ValueError(f"unsupported file mode for {name}: {mode!r}")
@@ -435,8 +469,9 @@ class MemoryFile(BytesIO):
         logger.debug("open file %s", path)
         self.fs = fs
         self.path = path
-        self.created = datetime.now(tz=timezone.utc)
-        self.modified = datetime.now(tz=timezone.utc)
+        self._lock = RLock()
+        self.created = datetime.now(tz=UTC)
+        self.modified = datetime.now(tz=UTC)
         if data:
             super().__init__(data)
             self.seek(0)
@@ -448,7 +483,7 @@ class MemoryFile(BytesIO):
     def write(self, data):
         written = super().write(data)
         if written:
-            self.modified = datetime.now(tz=timezone.utc)
+            self.modified = datetime.now(tz=UTC)
         return written
 
     def writelines(self, lines):
@@ -457,8 +492,18 @@ class MemoryFile(BytesIO):
 
     def truncate(self, size=None):
         size = super().truncate(size)
-        self.modified = datetime.now(tz=timezone.utc)
+        self.modified = datetime.now(tz=UTC)
         return size
+
+    def __getstate__(self):
+        data, position, attributes = super().__getstate__()
+        attributes = attributes.copy()
+        attributes.pop("_lock")
+        return data, position, attributes
+
+    def __setstate__(self, state):
+        super().__setstate__(state)
+        self._lock = RLock()
 
     def __enter__(self):
         return self
@@ -471,4 +516,117 @@ class MemoryFile(BytesIO):
 
     def commit(self):
         self.fs.store[self.path] = self
-        self.modified = datetime.now(tz=timezone.utc)
+        self.modified = datetime.now(tz=UTC)
+
+
+class _MemoryFileHandle(BufferedIOBase):
+    """Per-open state over a shared MemoryFile, without copying its contents."""
+
+    def __init__(self, file, mode):
+        self._file = file
+        self.mode = mode
+        self._position = file.size if "a" in mode else 0
+
+    @property
+    def fs(self):
+        return self._file.fs
+
+    @property
+    def path(self):
+        return self._file.path
+
+    @property
+    def created(self):
+        return self._file.created
+
+    @property
+    def modified(self):
+        return self._file.modified
+
+    @modified.setter
+    def modified(self, value):
+        self._file.modified = value
+
+    @property
+    def size(self):
+        return self._file.size
+
+    def readable(self):
+        # Preserve MemoryFile's existing readable behavior for writable modes.
+        return True
+
+    def writable(self):
+        return self.mode != "rb"
+
+    def seekable(self):
+        return True
+
+    def tell(self):
+        return self._position
+
+    def _call(self, method, *args, **kwargs):
+        # Keep positioning and the operation together across concurrent handles.
+        with self._file._lock:
+            self._file.seek(self._position)
+            try:
+                return method(*args, **kwargs)
+            finally:
+                self._position = self._file.tell()
+
+    def seek(self, offset, whence=0):
+        return self._call(self._file.seek, offset, whence)
+
+    def read(self, size=-1):
+        return self._call(self._file.read, size)
+
+    read1 = read
+
+    def readinto(self, buffer):
+        return self._call(self._file.readinto, buffer)
+
+    readinto1 = readinto
+
+    def readline(self, size=-1):
+        return self._call(self._file.readline, size)
+
+    def _check_writable(self):
+        if not self.writable():
+            raise UnsupportedOperation("not writable")
+
+    def write(self, data):
+        self._check_writable()
+        with self._file._lock:
+            if "a" in self.mode:
+                self._position = self._file.size
+            return self._call(self._file.write, data)
+
+    def writelines(self, lines):
+        self._check_writable()
+        for line in lines:
+            self.write(line)
+
+    def truncate(self, size=None):
+        self._check_writable()
+        return self._call(self._file.truncate, size)
+
+    def getvalue(self):
+        return self._file.getvalue()
+
+    def getbuffer(self):
+        """Export a view that prevents resizing until it is released.
+
+        This includes ordinary overwrite through another handle or ``pipe_file``.
+        A read-only handle returns a read-only view with the same lifetime rule.
+        """
+        view = self._file.getbuffer()
+        return view if self.writable() else view.toreadonly()
+
+    def close(self):
+        pass
+
+    def commit(self):
+        self._check_writable()
+        self._file.commit()
+
+    def discard(self):
+        pass
