@@ -506,7 +506,6 @@ class CachingFileSystem(ChainedFileSystem):
         except NameError:
             logger.debug("Cache save failed due to interpreter shutdown")
         close()
-        f.closed = True
 
     def ls(self, path, detail=True, **kwargs):
         return self.fs.ls(path, detail, **kwargs)

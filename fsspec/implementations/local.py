@@ -1,6 +1,7 @@
 import datetime
 import io
 import logging
+import operator
 import os
 import os.path as osp
 import shutil
@@ -499,7 +500,28 @@ class LocalFileOpener(io.IOBase):
         return "r" not in self.mode
 
     def read(self, *args, **kwargs):
-        return self.f.read(*args, **kwargs)
+        cache = self.__dict__.get("cache")
+        if cache is None:
+            return self.f.read(*args, **kwargs)
+        return self._read_cached(cache, *args, **kwargs)
+
+    def _read_cached(self, cache, size=-1):
+        size = -1 if size is None else operator.index(size)
+        start = self.f.tell()
+        end = self.size if size < 0 else min(self.size, start + size)
+        data = cache._fetch(start, end)
+        self.f.seek(start + len(data))
+        return data
+
+    def readinto(self, buffer):
+        if self.__dict__.get("cache") is None:
+            return self.f.readinto(buffer)
+        with memoryview(buffer).cast("B") as view:
+            if view.readonly:
+                raise TypeError("readinto() requires a writable buffer")
+            data = self.read(len(view))
+            view[:len(data)] = data
+            return len(data)
 
     def write(self, *args, **kwargs):
         return self.f.write(*args, **kwargs)
@@ -547,4 +569,4 @@ class LocalFileOpener(io.IOBase):
 
     def __exit__(self, exc_type, exc_value, traceback):
         self._incontext = False
-        self.f.__exit__(exc_type, exc_value, traceback)
+        self.close()
