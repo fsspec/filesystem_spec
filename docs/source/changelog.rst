@@ -20,6 +20,11 @@ Enhancements
 
 Fixes
 
+- Honor encoding, error handling and newline options in cached batch text reads,
+  closing earlier readers if opening the batch fails.
+
+- Reject writes through read-only memory file handles (#2193).
+- Raise an error when WebHDFS refuses a delete instead of reporting success.
 - Keep failed whole-file cache refreshes eligible for retry instead of marking
   stale contents as current.
 
@@ -38,6 +43,11 @@ Fixes
 
 - Do not send ``HTTPFileSystem`` ``client_kwargs`` basic auth to another origin
   after a redirect.
+
+- Accept ``recursive`` and copy folders and lists of paths in ``SMBFileSystem.copy`` (#2557).
+  A single source path now follows the generic glob rules, so brackets in its
+  name form a pattern. To copy such a file by its literal name, pass both paths
+  as lists, e.g. ``fs.copy(["/share/a[1].txt"], ["/share/b.txt"])``.
 
 - Handle a single Path in the asynchronous methods like its string
   form, as the synchronous methods do
@@ -180,6 +190,8 @@ Fixes
 
 - Preserve single-source copy semantics for Paths in sync batch ops
 
+- Honor a single SMB session registration retry without dividing by zero.
+
 - Reject unsupported HTTP ``pipe_file`` modes defensively before writing,
   since PUT behavior depends on the server (#2294).
 
@@ -308,6 +320,7 @@ Fixes
 
 - Ignore the ``Content-Range`` total as the size in async HTTP ``info`` when the
   response has a ``Content-Encoding``, as already done for ``Content-Length``.
+- Accept a list of paths in ``WebHDFS.rm``, as the base ``rm`` does.
 
 
 2026.9.0
