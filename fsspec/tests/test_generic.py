@@ -477,3 +477,17 @@ def test_rsync_reports_failed_copy(m, tmp_path):
 
     with pytest.raises(OSError):
         rsync("memory:///source", destination.as_uri())
+
+
+def test_rsync_keeps_destination_files_when_copy_fails(m, tmp_path):
+    # delete_missing must not run after a failed copy, or the destination
+    # loses files although the source was never copied over
+    m.pipe_file("/source/a", b"data")
+    destination = tmp_path / "dest"
+    (destination / "a").mkdir(parents=True)
+    extra = destination / "destination-only"
+    extra.write_bytes(b"keep if copy fails")
+
+    with pytest.raises(OSError):
+        rsync("memory:///source", destination.as_uri(), delete_missing=True)
+    assert extra.read_bytes() == b"keep if copy fails"
