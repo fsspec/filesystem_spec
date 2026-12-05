@@ -1,4 +1,5 @@
 import asyncio
+import io
 import json
 import os
 import pathlib
@@ -53,6 +54,47 @@ def local_filecache():
     )
 
     return data, original_file, cache_location, fs
+
+
+@pytest.mark.parametrize(
+    "method", ["read", "read1", "readinto", "readinto1", "readline", "readlines", "iterate", "text"]
+)
+def test_blockcache_local_file_read(tmp_path, method):
+    source = tmp_path / "input.txt"
+    source.write_bytes(b"one\ntwo\nthree\n" * 32)
+    fs = CachingFileSystem(target_protocol="file", cache_storage=str(tmp_path / "cache"))
+
+    with fs.open(str(source), "rb", block_size=32) as f:
+        f.seek(1000)
+        assert f.read() == b""
+        assert f.tell() == 1000
+        f.seek(0)
+        assert f.cache.blocks == set()
+
+        if method == "text":
+            with io.TextIOWrapper(f) as text:
+                assert text.readline() == "one\n"
+                assert f.cache.blocks
+        elif method in ("readinto", "readinto1"):
+            output = bytearray(4)
+            assert getattr(f, method)(output) == 4
+            assert output == b"one\n"
+        elif method == "iterate":
+            assert next(iter(f)) == b"one\n"
+        elif method == "readlines":
+            assert f.readlines(4)[0] == b"one\n"
+        elif method == "readline":
+            assert f.readline() == b"one\n"
+        else:
+            assert getattr(f, method)(4) == b"one\n"
+
+        if not f.closed:
+            assert f.cache.blocks == {0}
+
+    with fs.open(str(source), "rb", block_size=32) as f:
+        if method != "text":
+            assert f.cache.blocks == {0}
+        assert f.read(4) == b"one\n"
 
 
 def test_mapper():
