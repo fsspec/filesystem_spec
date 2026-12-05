@@ -190,6 +190,9 @@ Fixes
 
 - Preserve single-source copy semantics for Paths in sync batch ops
 
+- Drain batch-owned tasks and close unstarted coroutines when a bulk async
+  operation is cancelled or fails.
+
 - Honor a single SMB session registration retry without dividing by zero.
 
 - Reject unsupported HTTP ``pipe_file`` modes defensively before writing,
