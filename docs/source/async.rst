@@ -46,7 +46,7 @@ Using process pools
 -------------------
 
 When using a process pool, create the filesystem inside the worker. An
-`HTTPFileSystem` instance inherited from a parent process cannot use the
+``HTTPFileSystem`` instance inherited from a parent process cannot use the
 parent's I/O thread or client session. Choose a process start method that
 starts a fresh interpreter, such as ``spawn``, and pass URLs to the worker
 instead of passing it a filesystem instance. For example:
