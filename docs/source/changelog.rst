@@ -20,6 +20,8 @@ Enhancements
 
 Fixes
 
+- Skip loopback-dependent FTP tests on hosts that prohibit binding a listening socket (#1730).
+
 - Honor encoding, error handling and newline options in cached batch text reads,
   closing earlier readers if opening the batch fails.
 
