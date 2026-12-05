@@ -241,6 +241,12 @@ are keyed by the protocol names included in the URL. Here is the equivalent to t
 
    of = fsspec.open('dask::s3://bucket/key', s3={'anon': True})
 
+An options dictionary is consumed only if its protocol participates in the
+chain. Other keyword arguments go to the outer filesystem and may be passed
+on by that filesystem. To share per-protocol defaults across different URL
+types, select the matching options before calling ``fsspec.open()`` rather than
+passing all protocol dictionaries to every call.
+
 A couple of more complicated cases:
 
 .. code-block:: python
