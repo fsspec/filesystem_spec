@@ -9,10 +9,11 @@ import pytest
 import fsspec
 from fsspec.implementations.tests.test_archive import archive_data, temparchive
 
+pytest.importorskip("libarchive.ffi", reason="Archive tests require libarchive-c")
+
 
 @pytest.mark.parametrize("prefix", ["./", "././", "//./"])
 def test_dot_components(prefix):
-    pytest.importorskip("libarchive")
     data = BytesIO()
     with tarfile.open(fileobj=data, mode="w") as archive:
         root = tarfile.TarInfo(prefix)
@@ -49,7 +50,6 @@ def test_dot_components(prefix):
 
 @pytest.mark.parametrize("prefix", ["./", "././", "//./"])
 def test_explicit_root_is_not_listed(prefix):
-    pytest.importorskip("libarchive")
     data = BytesIO()
     with tarfile.open(fileobj=data, mode="w") as archive:
         root = tarfile.TarInfo(prefix)
@@ -65,7 +65,6 @@ def test_explicit_root_is_not_listed(prefix):
 @pytest.mark.parametrize("names", [("file", "./file"), ("./file", "file")])
 @pytest.mark.parametrize("last_payload", [b"last", b""])
 def test_normalized_member_collision(names, last_payload):
-    pytest.importorskip("libarchive")
     data = BytesIO()
     with tarfile.open(fileobj=data, mode="w") as archive:
         for name, payload in zip(names, [b"first", last_payload]):
@@ -83,7 +82,6 @@ def test_normalized_member_collision(names, last_payload):
     "name, path", [("./../file", "../file"), ("libarchive://file", "libarchive:/file")]
 )
 def test_literal_components(name, path):
-    pytest.importorskip("libarchive")
     data = BytesIO()
     with tarfile.open(fileobj=data, mode="w") as archive:
         member = tarfile.TarInfo(name)
@@ -109,7 +107,6 @@ def test_literal_components(name, path):
     ids=["empty_first", "empty_last", "empty_middle", "nonempty", "all_empty"],
 )
 def test_duplicate_members_with_empty_files(payloads):
-    pytest.importorskip("libarchive")
     data = BytesIO()
     with tarfile.open(fileobj=data, mode="w") as archive:
         for payload in payloads:
@@ -127,7 +124,6 @@ def test_duplicate_members_with_empty_files(payloads):
 
 @pytest.mark.parametrize("directory_first", [True, False])
 def test_explicit_directory_metadata(directory_first):
-    pytest.importorskip("libarchive")
     archive_data = BytesIO()
     directory = tarfile.TarInfo("directory")
     directory.type = tarfile.DIRTYPE

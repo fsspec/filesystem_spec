@@ -43,7 +43,7 @@ def temparchive(data=None):
     """
     data = data or {}
     libarchive = pytest.importorskip("libarchive")
-    if not hasattr(libarchive, "file_writer"):
+    if not callable(getattr(libarchive, "file_writer", None)):
         pytest.skip("7-Zip archive tests require libarchive-c")
     f = tempfile.mkstemp(suffix=".7z")[1]
     with libarchive.file_writer(f, "7zip") as archive:
