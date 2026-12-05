@@ -102,6 +102,21 @@ you have ``pandas`` installed, for example, you can do the following:
     with fs.open('/remote/data/myfile.csv') as f:
         df = pd.read_csv(f, sep='|', header=None)
 
+Downloading HTTP URLs with long query strings
+--------------------------------------------
+
+When downloading a single HTTP URL with a long query string, choose a local
+filename explicitly. This avoids deriving a filename from the URL, which
+can exceed the local filesystem's filename limit for a pre-signed URL.
+
+.. code-block:: python
+
+    fs = fsspec.filesystem("http")
+    fs.get_file(url, "download.bin")
+
+For multiple URLs, supply matching lists of source URLs and local filenames
+to ``fs.get(remote_paths, local_paths)``.
+
 Higher-level
 ------------
 
