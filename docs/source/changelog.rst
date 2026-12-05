@@ -39,6 +39,10 @@ Fixes
 - Allow listing cache items and values with bounded LRU caching (#2419).
 - Read committed FTP files at their original paths inside transactions (#2463).
 
+- Serialize FTP operations sharing a control connection, including complete data
+  transfers and recovery, and reject reentrant filesystem operations from
+  download callbacks. Independent filesystem instances retain independent locks.
+
 - Remove custom request headers on cross-origin HTTP redirects to avoid forwarding credentials to another host (#2206).
 
 - Do not send ``HTTPFileSystem`` ``client_kwargs`` basic auth to another origin
