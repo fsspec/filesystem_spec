@@ -10,7 +10,13 @@ from urllib.parse import urlparse
 import aiohttp
 import yarl
 
-from fsspec.asyn import AbstractAsyncStreamedFile, AsyncFileSystem, sync, sync_wrapper
+from fsspec.asyn import (
+    AbstractAsyncStreamedFile,
+    AsyncFileSystem,
+    get_loop,
+    sync,
+    sync_wrapper,
+)
 from fsspec.callbacks import DEFAULT_CALLBACK
 from fsspec.exceptions import FSTimeoutError
 from fsspec.spec import AbstractBufferedFile
@@ -1182,11 +1188,20 @@ async def _file_info(url, session, size_policy="head", **kwargs):
     return info
 
 
-async def _file_size(url, session=None, *args, **kwargs):
-    if session is None:
+async def _file_size(url, session=None, size_policy="head", **kwargs):
+    close = session is None
+    if close:
         session = await get_client()
-    info = await _file_info(url, session=session, *args, **kwargs)
+    try:
+        info = await _file_info(url, session=session, size_policy=size_policy, **kwargs)
+    finally:
+        if close:
+            await session.close()
     return info.get("size")
 
 
-file_size = sync_wrapper(_file_size)
+def file_size(url, session=None, size_policy="head", **kwargs):
+    """Size in bytes of the remote file, or None if the server does not report it"""
+    return sync(
+        get_loop(), _file_size, url, session=session, size_policy=size_policy, **kwargs
+    )
