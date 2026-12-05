@@ -667,6 +667,31 @@ def test_content_encoding_gzip(server):
         assert f.read() == data
 
 
+@pytest.mark.parametrize("encoding", ["", "gzip"])
+def test_file_info_content_range_with_encoding(encoding):
+    from fsspec.implementations.http import _file_info
+
+    class Response:
+        headers = {"Content-Range": "bytes 0-4/5", "Content-Encoding": encoding}
+        url = "https://example.com/data"
+
+        def raise_for_status(self):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            pass
+
+    class Session:
+        async def head(self, *args, **kwargs):
+            return Response()
+
+    info = asyncio.run(_file_info("https://example.com/data", Session()))
+    assert info.get("size") == (None if encoding else 5)
+
+
 def test_download(server, tmpdir):
     h = fsspec.filesystem("http", headers={"give_length": "true", "head_ok": "true"})
     url = server.realfile
@@ -820,6 +845,56 @@ def test_custom_headers_not_forwarded_across_origins(server):
     )
     assert "x-api-key" not in redirected_headers
     assert redirected_headers["accept-language"] == "en"
+
+
+def test_client_auth_not_forwarded_across_origins(server):
+    auth = aiohttp.BasicAuth("user", "pass")
+    fs = fsspec.filesystem("http", client_kwargs={"auth": auth})
+
+    same_origin_headers = json.loads(
+        fs.cat_file(server.address + "/cross-origin-target")
+    )
+    assert same_origin_headers["authorization"] == auth.encode()
+
+    redirected_headers = json.loads(
+        fs.cat_file(server.address + "/redirect-cross-origin")
+    )
+    assert "authorization" not in redirected_headers
+
+
+def test_client_auth_yields_to_call_credentials(server):
+    fs = fsspec.filesystem("http", client_kwargs={"auth": aiohttp.BasicAuth("u", "pw")})
+    other = aiohttp.BasicAuth("other", "secret")
+
+    call_headers = json.loads(
+        fs.cat_file(server.address + "/cross-origin-target", auth=other)
+    )
+    assert call_headers["authorization"] == other.encode()
+
+    url = server.address.replace(
+        "http://", f"http://{other.login}:{other.password}@", 1
+    )
+    url_headers = json.loads(fs.cat_file(url + "/cross-origin-target"))
+    assert url_headers["authorization"] == other.encode()
+
+
+def test_client_auth_stays_scoped_to_base_url(server):
+    # aiohttp only sends a session's auth to the base_url origin, so leave it
+    # on the session rather than widening it to every requested origin
+    auth = aiohttp.BasicAuth("user", "pass")
+    other_origin = server.address.replace("127.0.0.1", "localhost", 1)
+    fs = fsspec.filesystem(
+        "http", client_kwargs={"base_url": server.address + "/", "auth": auth}
+    )
+
+    headers = json.loads(fs.cat_file(server.address + "/cross-origin-target"))
+    assert headers["authorization"] == auth.encode()
+
+    headers = json.loads(fs.cat_file(other_origin + "/cross-origin-target"))
+    assert "authorization" not in headers
+
+    headers = json.loads(fs.cat_file(server.address + "/redirect-cross-origin"))
+    assert "authorization" not in headers
 
 
 @pytest.mark.parametrize("method", ["POST", "PUT"])

@@ -20,6 +20,14 @@ Enhancements
 
 Fixes
 
+- Honor encoding, error handling and newline options in cached batch text reads,
+  closing earlier readers if opening the batch fails.
+
+- Reject writes through read-only memory file handles (#2193).
+- Raise an error when WebHDFS refuses a delete instead of reporting success.
+- Keep failed whole-file cache refreshes eligible for retry instead of marking
+  stale contents as current.
+
 - Honor ``exist_ok=False`` in Arrow-backed ``makedirs`` operations (#2415).
 - Accept caller-owned file-like destinations in asynchronous reference downloads.
 - Persist cache entry removal so a partial refill after eviction does not reuse stale block metadata.
@@ -32,6 +40,14 @@ Fixes
 - Read committed FTP files at their original paths inside transactions (#2463).
 
 - Remove custom request headers on cross-origin HTTP redirects to avoid forwarding credentials to another host (#2206).
+
+- Do not send ``HTTPFileSystem`` ``client_kwargs`` basic auth to another origin
+  after a redirect.
+
+- Accept ``recursive`` and copy folders and lists of paths in ``SMBFileSystem.copy`` (#2557).
+  A single source path now follows the generic glob rules, so brackets in its
+  name form a pattern. To copy such a file by its literal name, pass both paths
+  as lists, e.g. ``fs.copy(["/share/a[1].txt"], ["/share/b.txt"])``.
 
 - Handle a single Path in the asynchronous methods like its string
   form, as the synchronous methods do
@@ -174,6 +190,8 @@ Fixes
 
 - Preserve single-source copy semantics for Paths in sync batch ops
 
+- Honor a single SMB session registration retry without dividing by zero.
+
 - Reject unsupported HTTP ``pipe_file`` modes defensively before writing,
   since PUT behavior depends on the server (#2294).
 
@@ -288,6 +306,9 @@ Fixes
 
 - Keep failed memory-mapped cache reads retriable without discarding completed ranges.
 
+- Bound memory-mapped cache reads to EOF and avoid fetching an extra block at an
+  exclusive end boundary.
+
 - Percent-encode GitHub file paths in contents API URLs so files named with ``#``, ``?`` or ``%`` can be read and removed.
 
 - Make async loop lock initialization thread-safe (#1783)
@@ -296,6 +317,10 @@ Fixes
   and allowing deferred local transaction writes to commit to missing parents (#1041).
 
 - Preserve preloaded file parts when opening another file with the same cache options.
+
+- Ignore the ``Content-Range`` total as the size in async HTTP ``info`` when the
+  response has a ``Content-Encoding``, as already done for ``Content-Length``.
+- Accept a list of paths in ``WebHDFS.rm``, as the base ``rm`` does.
 
 
 2026.9.0
@@ -306,6 +331,7 @@ Enhancements
 - ``ia://`` filesystem for files in Internet Archive items: an
   ``HTTPFileSystem`` reading from ``archive.org/download`` with credentials from
   ``ia configure``'s ``ia.ini``
+
 - Allow instance-local memory stores with ``global_store=False`` while
   preserving normal instance caching and the default shared store (#2137;
   issue #1904)
