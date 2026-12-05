@@ -266,11 +266,15 @@ class LocalFileSystem(AbstractFileSystem):
     def _strip_protocol(cls, path):
         path = stringify_path(path)
         protos = (cls.protocol,) if isinstance(cls.protocol, str) else cls.protocol
-        prefixes = (protocol + sep for protocol in protos for sep in ("://", ":"))
-        for prefix in prefixes:
-            if path.startswith(prefix):
-                path = path.removeprefix(prefix)
-                break
+        for protocol in protos:
+            if path.startswith(protocol):
+                rest = path[len(protocol) :]
+                if rest.startswith("://"):
+                    path = rest[3:]
+                    break
+                if rest.startswith(":"):
+                    path = rest[1:]
+                    break
 
         path = make_path_posix(path)
         if os.sep != "/":
@@ -399,7 +403,6 @@ class LocalFileOpener(io.IOBase):
         self.f = None
         self._raw_file = None
         self.autocommit = autocommit
-        self._original_mode = None
         self.compression = get_compression(path, compression)
         self.blocksize = io.DEFAULT_BUFFER_SIZE
         self._open()
@@ -428,13 +431,8 @@ class LocalFileOpener(io.IOBase):
                                     if not previous.closed:
                                         previous.flush()
                                     source = previous.temp
-                                    self._original_mode = previous._original_mode
                                     break
                         if os.path.exists(source):
-                            if source == self.path:
-                                self._original_mode = stat.S_IMODE(
-                                    os.stat(source).st_mode
-                                )
                             # Keep mkstemp's private, writable permissions until commit.
                             shutil.copyfile(source, name)
                     self.f = open(name, mode=self.mode)
@@ -490,6 +488,13 @@ class LocalFileOpener(io.IOBase):
         # Compression wrappers do not always close their underlying file.
         # Close both before moving the staged file, including on Windows.
         self.close()
+        try:
+            # The temporary file replaces the target, so an existing file would
+            # otherwise lose its mode (a 0o600 file became 0o644); keep it, as
+            # a plain open() in write mode would.
+            mode = stat.S_IMODE(os.stat(self.path).st_mode)
+        except OSError:
+            mode = None
         copied = False
 
         def copy_file(source, destination):
@@ -509,10 +514,10 @@ class LocalFileOpener(io.IOBase):
         else:
             # If PermissionError is not raised, permissions can be set.
             try:
-                mask = self._original_mode
-                if mask is None:
-                    mask = 0o666 & ~get_umask(0o666)
-                os.chmod(self.path, mask)
+                if mode is None:
+                    mask = 0o666
+                    mode = mask & ~get_umask(mask)
+                os.chmod(self.path, mode)
             except RuntimeError:
                 pass
 

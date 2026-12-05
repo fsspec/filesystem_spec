@@ -6,6 +6,7 @@ import os
 import os.path
 import pickle
 import posixpath
+import stat
 import sys
 import tempfile
 from contextlib import contextmanager, nullcontext
@@ -618,6 +619,39 @@ def test_same_permissions_with_and_without_transaction(tmpdir):
     assert fs.info(tmpdir + "/afile")["mode"] == fs.info(tmpdir + "/bfile")["mode"]
 
 
+@pytest.mark.skipif(WIN, reason="posix file modes")
+def test_transaction_keeps_mode_of_existing_file(tmpdir):
+    # the commit replaces the file with the temporary one, which used to
+    # reset a restrictive mode to the umask default
+    path = str(tmpdir / "afile")
+    with open(path, "wb") as f:
+        f.write(b"old")
+    os.chmod(path, 0o600)
+
+    fs = LocalFileSystem()
+    with fs.transaction, fs.open(path, "wb") as f:
+        f.write(b"new")
+
+    assert fs.cat(path) == b"new"
+    assert stat.S_IMODE(os.stat(path).st_mode) == 0o600
+
+
+@pytest.mark.skipif(WIN, reason="posix file modes")
+@pytest.mark.parametrize("mode", ["wb", "ab"])
+def test_transaction_uses_target_mode_at_commit(tmp_path, mode):
+    path = tmp_path / "afile"
+    path.write_bytes(b"old")
+    path.chmod(0o600)
+    fs = LocalFileSystem()
+    with fs.transaction:
+        with fs.open(path, mode) as f:
+            f.write(b"new")
+        path.chmod(0o700)
+
+    assert path.read_bytes() == (b"new" if mode == "wb" else b"oldnew")
+    assert stat.S_IMODE(path.stat().st_mode) == 0o700
+
+
 def test_get_umask_uses_cache():
     get_umask.cache_clear()  # Clear the cache before the test for testing purposes.
     get_umask()  # Retrieve the current umask value.
@@ -1138,6 +1172,23 @@ def test_strip_protocol_windows_remote_shares(uri, stripped, cwd):
     assert LocalFileSystem._strip_protocol(uri) == stripped
 
 
+@pytest.mark.parametrize("protocol", ["other", ("file", "other"), ["file", "other"]])
+@pytest.mark.parametrize(
+    "uri, expected",
+    [
+        ("other:///path", "{current_drive}/path"),
+        ("other:/path", "{current_drive}/path"),
+        ("otherpath", "{cwd}/otherpath"),
+        ("/path", "{current_drive}/path"),
+    ],
+)
+def test_strip_protocol_custom_protocols(protocol, uri, expected, cwd, current_drive):
+    fs_cls = type("CustomFileSystem", (LocalFileSystem,), {"protocol": protocol})
+    expected = expected.format(cwd=cwd, current_drive=current_drive)
+
+    assert fs_cls._strip_protocol(uri) == expected
+
+
 def test_mkdir_twice_faile(tmpdir):
     fn = os.path.join(tmpdir, "test")
     fs = fsspec.filesystem("file")
@@ -1317,8 +1368,7 @@ def test_transaction_append_reuses_latest_write(
     if path.exists():
         assert path.read_bytes() == (original if rollback else expected)
         if not WIN:
-            preserved = existing and (rollback or "a" in first_mode)
-            expected_mode = 0o700 if preserved else 0o666 & ~get_umask(0o666)
+            expected_mode = 0o700 if existing else 0o666 & ~get_umask(0o666)
             assert path.stat().st_mode & 0o777 == expected_mode
     assert all(not Path(temp).exists() for temp in temps)
 

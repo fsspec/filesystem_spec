@@ -34,6 +34,48 @@ from ..caching import AllBytes
 ex = re.compile(r"""<(a|A)\s[^<>]*?(?<=\s)(href|HREF)=["'](?P<url>[^"']+)""")
 ex2 = re.compile(r"""(?P<url>http[s]?://[-a-zA-Z0-9@:%_+.~#?&/=]+)""")
 logger = logging.getLogger("fsspec.http")
+_REDIRECT_SAFE_HEADERS = {
+    "accept",
+    "accept-encoding",
+    "accept-language",
+    "cache-control",
+    "content-encoding",
+    "content-language",
+    "content-type",
+    "if-match",
+    "if-modified-since",
+    "if-none-match",
+    "if-range",
+    "if-unmodified-since",
+    "range",
+    "user-agent",
+}
+
+
+async def _strip_headers_on_cross_origin_redirect(
+    session: aiohttp.ClientSession,
+    context: object,
+    params: aiohttp.TraceRequestRedirectParams,
+) -> None:
+    """Do not forward custom request headers to a different origin.
+
+    This callback follows the ``TraceConfig.on_request_redirect`` signature
+    documented at https://docs.aiohttp.org/en/stable/tracing_reference.html.
+    """
+    location = params.response.headers.get("Location") or params.response.headers.get(
+        "URI"
+    )
+    if not location:
+        return
+
+    redirect_url = params.url.join(yarl.URL(location))
+    if params.url.origin() == redirect_url.origin():
+        return
+
+    for header in tuple(params.headers):
+        if header.lower() not in _REDIRECT_SAFE_HEADERS:
+            params.headers.popall(header, None)
+
 
 _RETRYABLE_STATUSES = frozenset({408, 425, 429, 500, 502, 503, 504})
 # dropped or reset connections, truncated bodies, timeouts
@@ -125,6 +167,9 @@ class HTTPFileSystem(AsyncFileSystem):
 
     URLs are passed unfiltered to aiohttp, so all addresses are accessible. Where URLs are
     supplied by a user, the calling application may wish to filter to prevent scanning.
+
+    On cross-origin redirects, custom request headers are removed to avoid
+    forwarding credentials such as API keys to another host.
     """
 
     protocol = ("http", "https")
@@ -198,6 +243,18 @@ class HTTPFileSystem(AsyncFileSystem):
         self.cache_type = cache_type
         self.cache_options = cache_options
         self.client_kwargs = client_kwargs or {}
+        # aiohttp attaches a session's default auth to every request, so it
+        # also authenticates the request following a redirect to another
+        # origin; keep basic auth out of the session and send it per request.
+        # With base_url set, aiohttp already limits the session auth to that
+        # origin, which a per-request auth would not be, so leave it alone.
+        client_auth = self.client_kwargs.get("auth")
+        self._client_auth = (
+            client_auth
+            if isinstance(client_auth, aiohttp.BasicAuth)
+            and not self.client_kwargs.get("base_url")
+            else None
+        )
         self.get_client = get_client
         self.encoded = encoded
         if retries < 0:
@@ -246,10 +303,36 @@ class HTTPFileSystem(AsyncFileSystem):
 
     async def set_session(self):
         if self._session is None:
-            self._session = await self.get_client(loop=self.loop, **self.client_kwargs)
+            client_kwargs = self.client_kwargs.copy()
+            trace_config = aiohttp.TraceConfig()
+            trace_config.on_request_redirect.append(
+                _strip_headers_on_cross_origin_redirect
+            )
+            trace_configs = list(client_kwargs.get("trace_configs") or ())
+            trace_configs.append(trace_config)
+            client_kwargs["trace_configs"] = trace_configs
+            if self._client_auth is not None:
+                # sent with each request instead, see _set_request_auth
+                client_kwargs.pop("auth", None)
+            self._session = await self.get_client(loop=self.loop, **client_kwargs)
             if not self.asynchronous:
                 weakref.finalize(self, self.close_session, self.loop, self._session)
         return self._session
+
+    def _set_request_auth(self, url, kw):
+        """Add the ``client_kwargs`` basic auth to one request's arguments.
+
+        aiohttp drops a request's own ``auth`` when a redirect changes origin,
+        unlike the session default it re-applies there. Credentials given for
+        the call or encoded in the URL still win, and aiohttp rejects ``auth``
+        next to either of them. Does nothing when ``base_url`` keeps the
+        session auth scoped to one origin already.
+        """
+        if self._client_auth is None or "auth" in kw:
+            return
+        parsed = yarl.URL(url)
+        if not parsed.user and not parsed.password:
+            kw["auth"] = self._client_auth
 
     @classmethod
     def _strip_protocol(cls, path):
@@ -268,6 +351,7 @@ class HTTPFileSystem(AsyncFileSystem):
         # ignoring URL-encoded arguments
         kw = self.kwargs.copy()
         kw.update(kwargs)
+        self._set_request_auth(url, kw)
         logger.debug(url)
         session = await self.set_session()
         async with session.get(self.encode_url(url), **kw) as r:
@@ -301,7 +385,7 @@ class HTTPFileSystem(AsyncFileSystem):
             if l.startswith("http"):
                 if self.same_schema and l.startswith(url.rstrip("/") + "/"):
                     out.add(l)
-                elif l.replace("https", "http").startswith(
+                elif not self.same_schema and l.replace("https", "http").startswith(
                     url.replace("https", "http").rstrip("/") + "/"
                 ):
                     # allowed to cross http <-> https
@@ -347,6 +431,7 @@ class HTTPFileSystem(AsyncFileSystem):
     async def _cat_file(self, url, start=None, end=None, **kwargs):
         kw = self.kwargs.copy()
         kw.update(kwargs)
+        self._set_request_auth(url, kw)
         logger.debug(url)
 
         ranged = start is not None or end is not None
@@ -378,6 +463,7 @@ class HTTPFileSystem(AsyncFileSystem):
     ):
         kw = self.kwargs.copy()
         kw.update(kwargs)
+        self._set_request_auth(rpath, kw)
         logger.debug(rpath)
         session = await self.set_session()
         async with session.get(self.encode_url(rpath), **kw) as r:
@@ -441,6 +527,7 @@ class HTTPFileSystem(AsyncFileSystem):
 
         kw = self.kwargs.copy()
         kw.update(kwargs)
+        self._set_request_auth(rpath, kw)
         session = await self.set_session()
 
         method = method.lower()
@@ -456,6 +543,7 @@ class HTTPFileSystem(AsyncFileSystem):
     async def _exists(self, path, strict=False, **kwargs):
         kw = self.kwargs.copy()
         kw.update(kwargs)
+        self._set_request_auth(path, kw)
         try:
             logger.debug(path)
             session = await self.set_session()
@@ -505,6 +593,7 @@ class HTTPFileSystem(AsyncFileSystem):
         kw = self.kwargs.copy()
         kw["asynchronous"] = self.asynchronous
         kw.update(kwargs)
+        self._set_request_auth(path, kw)
         info = {}
         size = size or info.update(self.info(path, **kwargs)) or info["size"]
         session = sync(self.loop, self.set_session)
@@ -533,6 +622,7 @@ class HTTPFileSystem(AsyncFileSystem):
 
     async def open_async(self, path, mode="rb", size=None, **kwargs):
         session = await self.set_session()
+        self._set_request_auth(path, kwargs)
         if size is None:
             try:
                 size = (await self._info(path, **kwargs))["size"]
@@ -563,6 +653,9 @@ class HTTPFileSystem(AsyncFileSystem):
         """
         info = {}
         session = await self.set_session()
+        kw = self.kwargs.copy()
+        kw.update(kwargs)
+        self._set_request_auth(url, kw)
 
         async def _once():
             # HEAD, then GET if that gave no size or failed for any reason
@@ -575,8 +668,7 @@ class HTTPFileSystem(AsyncFileSystem):
                             self.encode_url(url),
                             size_policy=policy,
                             session=session,
-                            **self.kwargs,
-                            **kwargs,
+                            **kw,
                         )
                     )
                     if info.get("size") is not None:
@@ -702,6 +794,7 @@ class HTTPFileSystem(AsyncFileSystem):
         headers["Content-Length"] = str(len(value))
 
         session = await self.set_session()
+        self._set_request_auth(url, kwargs)
 
         async with session.put(
             self.encode_url(url), data=value, headers=headers, **kwargs
@@ -1064,16 +1157,13 @@ async def _file_info(url, session, size_policy="head", **kwargs):
     async with r:
         r.raise_for_status()
 
-        if "Content-Length" in r.headers:
-            # Some servers may choose to ignore Accept-Encoding and return
-            # compressed content, in which case the returned size is unreliable.
-            if "Content-Encoding" not in r.headers or r.headers["Content-Encoding"] in [
-                "identity",
-                "",
-            ]:
+        # Some servers may choose to ignore Accept-Encoding and return
+        # compressed content, in which case the returned size is unreliable.
+        if r.headers.get("Content-Encoding", "") in ["identity", ""]:
+            if "Content-Length" in r.headers:
                 info["size"] = int(r.headers["Content-Length"])
-        elif "Content-Range" in r.headers:
-            info["size"] = int(r.headers["Content-Range"].split("/")[1])
+            elif "Content-Range" in r.headers:
+                info["size"] = int(r.headers["Content-Range"].split("/")[1])
 
         if "Content-Type" in r.headers:
             info["mimetype"] = r.headers["Content-Type"].partition(";")[0]
