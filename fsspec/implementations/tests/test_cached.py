@@ -341,6 +341,21 @@ def test_workflow(ftp_writable, impl):
         )  # new value, because we overwrote the cached location
 
 
+@pytest.mark.parametrize("impl", ["blockcache", "cached"])
+def test_blockcache_unbuffered_target(tmp_path, impl):
+    target = fsspec.filesystem("memory")
+    target.pipe("/blockcache-target", b"0123456789")
+    fs = fsspec.filesystem(
+        impl, fs=target, cache_storage=str(tmp_path), skip_instance_cache=True
+    )
+    with fs.open("/blockcache-target", block_size=4) as f:
+        f.seek(5)
+        assert f.read(2) == b"56"
+        f.seek(0)
+        assert f.read() == b"0123456789"
+    assert fs.cat_file("/blockcache-target") == b"0123456789"
+
+
 @pytest.mark.parametrize("impl", ["simplecache", "blockcache", "cached"])
 def test_glob(ftp_writable, impl):
     host, port, user, pw = ftp_writable

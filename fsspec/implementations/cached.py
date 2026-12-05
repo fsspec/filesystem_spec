@@ -443,6 +443,18 @@ class CachingFileSystem(ChainedFileSystem):
             size=size,
             **kwargs,
         )
+        # a target file without block-wise reads is used as it is: blocks are
+        # fetched through the target filesystem, with the default block size
+        if not hasattr(f, "blocksize"):
+            f.blocksize = (
+                AbstractBufferedFile.DEFAULT_BLOCK_SIZE
+                if block_size in ("default", None)
+                else block_size
+            )
+        if not hasattr(f, "_fetch_range"):
+            f._fetch_range = lambda start, end: self.fs.cat_file(
+                path, start=start, end=end, **kwargs
+            )
 
         # set size if not already set
         if size is None:
@@ -506,7 +518,9 @@ class CachingFileSystem(ChainedFileSystem):
         except NameError:
             logger.debug("Cache save failed due to interpreter shutdown")
         close()
-        f.closed = True
+        # some target files, such as BytesIO, have a read-only ``closed``
+        with suppress(AttributeError):
+            f.closed = True
 
     def ls(self, path, detail=True, **kwargs):
         return self.fs.ls(path, detail, **kwargs)
