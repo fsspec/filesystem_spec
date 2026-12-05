@@ -103,11 +103,12 @@ you have ``pandas`` installed, for example, you can do the following:
         df = pd.read_csv(f, sep='|', header=None)
 
 Downloading HTTP URLs with long query strings
---------------------------------------------
+---------------------------------------------
 
-When downloading a single HTTP URL with a long query string, choose a local
-filename explicitly. This avoids deriving a filename from the URL, which
-can exceed the local filesystem's filename limit for a pre-signed URL.
+When downloading a single HTTP or HTTPS URL with a long query string, choose
+a local filename explicitly. The destination must be a file path. This avoids
+deriving a filename from a pre-signed URL, which can exceed the local
+filesystem's filename limit.
 
 .. code-block:: python
 
