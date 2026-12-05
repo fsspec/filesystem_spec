@@ -1,3 +1,4 @@
+import errno
 import os
 import shutil
 import socket
@@ -105,6 +106,15 @@ def instance_caches() -> Generator[InstanceCacheInspector, None, None]:
 
 @contextmanager
 def _ftp_server(command, host="localhost", port=2121, timeout=10, ssl_context=None):
+    # Restricted test runners may disallow loopback sockets entirely.
+    try:
+        with socket.socket() as listener:
+            listener.bind((host, 0))
+    except OSError as exc:
+        if exc.errno in {errno.EPERM, errno.EACCES}:
+            pytest.skip("FTP tests require permission to bind a loopback socket")
+        raise
+
     # A file avoids filling a subprocess pipe while the tests use the server.
     with tempfile.TemporaryFile(mode="w+t") as output:
         process = subprocess.Popen(command, stdout=output, stderr=subprocess.STDOUT)
