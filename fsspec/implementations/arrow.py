@@ -164,13 +164,23 @@ class ArrowFSWrapper(AbstractFileSystem):
                 self.rm(p, recursive=recursive, maxdepth=maxdepth)
             return
         path = self._strip_protocol(path).rstrip("/")
-        if self.isdir(path):
-            if recursive:
-                self.fs.delete_dir(path)
-            else:
-                raise ValueError("Can't delete directories without recursive=False")
-        else:
+        if not self.isdir(path):
             self.fs.delete_file(path)
+        elif not recursive:
+            raise ValueError("Can't delete directories without recursive=False")
+        elif maxdepth is None:
+            self.fs.delete_dir(path)
+        else:
+            # only delete down to maxdepth; a directory still holding
+            # deeper files is kept
+            found = self.find(path, maxdepth=maxdepth, withdirs=True, detail=True)
+            found[path] = {"type": "directory"}
+            # in reverse order, the contents of a directory come before it
+            for name in sorted(found, reverse=True):
+                if found[name]["type"] != "directory":
+                    self.fs.delete_file(name)
+                elif not self.ls(name):
+                    self.fs.delete_dir(name)
 
     @wrap_exceptions
     def _open(self, path, mode="rb", block_size=None, seekable=True, **kwargs):
