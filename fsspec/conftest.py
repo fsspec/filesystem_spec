@@ -110,6 +110,7 @@ def _ftp_server(command, host="localhost", port=2121, timeout=10, ssl_context=No
     try:
         with socket.socket() as listener:
             listener.bind((host, 0))
+            listener.listen(1)
     except OSError as exc:
         if exc.errno in {errno.EPERM, errno.EACCES}:
             pytest.skip("FTP tests require permission to bind a loopback socket")
