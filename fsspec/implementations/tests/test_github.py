@@ -1,11 +1,13 @@
-import sys
+import os
 
 import pytest
 
 import fsspec
 
-if sys.version_info[:2] != (3, 13):
-    pytest.skip("Too many tests bust rate limit", allow_module_level=True)
+if os.environ.get("FSSPEC_TEST_GITHUB_LIVE") != "1":
+    pytest.skip(
+        "Live GitHub tests require FSSPEC_TEST_GITHUB_LIVE=1", allow_module_level=True
+    )
 
 
 def test_github_open_small_file():
