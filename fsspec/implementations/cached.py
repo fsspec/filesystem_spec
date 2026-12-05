@@ -5,6 +5,7 @@ import inspect
 import logging
 import os
 import secrets
+import stat
 import tempfile
 import time
 import weakref
@@ -32,6 +33,69 @@ if TYPE_CHECKING:
     from fsspec.implementations.cache_mapper import AbstractCacheMapper
 
 logger = logging.getLogger("fsspec.cached")
+
+
+def _validate_storage_mode(mode):
+    # config files and environment variables can't express octal ints, so
+    # accept strings such as "0o700"
+    if isinstance(mode, str):
+        try:
+            mode = int(mode, 0)
+        except ValueError:
+            raise ValueError(
+                f"cache_storage_mode must be a mode such as 0o700, got {mode!r}"
+            ) from None
+    if isinstance(mode, bool) or not isinstance(mode, int):
+        raise TypeError(
+            f"cache_storage_mode must be an int such as 0o700, got {mode!r}"
+        )
+    if not 0 <= mode <= 0o7777 or mode & stat.S_IRWXU != stat.S_IRWXU:
+        raise ValueError(
+            "cache_storage_mode must grant the owner rwx, such as 0o700, "
+            f"got {mode!r} ({oct(mode)})"
+        )
+    return mode
+
+
+def _enforce_storage_mode(path, mode):
+    if not hasattr(os, "geteuid"):
+        return
+    check_path = os.fspath(path).rstrip(os.sep) or os.sep
+    flags = os.O_RDONLY | os.O_DIRECTORY
+    link_stat = os.lstat(check_path)
+    if stat.S_ISLNK(link_stat.st_mode):
+        # a link the user made (e.g. to a local SSD) is fine, one planted by
+        # another user is not; the target is checked through the fd below
+        if link_stat.st_uid != os.geteuid():
+            raise PermissionError(
+                f"Cache storage symlink {path!r} is owned by uid "
+                f"{link_stat.st_uid}, expected {os.geteuid()}"
+            )
+    else:
+        flags |= os.O_NOFOLLOW
+    dir_fd = os.open(check_path, flags)
+    try:
+        dir_stat = os.fstat(dir_fd)
+        actual_mode = stat.S_IMODE(dir_stat.st_mode)
+        extra_bits = (actual_mode & 0o777) & ~mode
+        if dir_stat.st_uid == os.geteuid():
+            if extra_bits:
+                os.fchmod(dir_fd, actual_mode & ~extra_bits)
+        elif mode & 0o077 and dir_stat.st_gid in {os.getegid(), *os.getgroups()}:
+            # a shared cache owned by another member of one of our groups;
+            # only the owner can chmod it, so check instead of tightening
+            if extra_bits:
+                raise PermissionError(
+                    f"Cache storage directory {path!r} has mode "
+                    f"{oct(actual_mode)}, wider than cache_storage_mode {oct(mode)}"
+                )
+        else:
+            raise PermissionError(
+                f"Cache storage directory {path!r} is owned by uid "
+                f"{dir_stat.st_uid}, expected {os.geteuid()}"
+            )
+    finally:
+        os.close(dir_fd)
 
 
 @contextmanager
@@ -173,13 +237,22 @@ class CachingFileSystem(ChainedFileSystem):
         cache_mapper: AbstractCacheMapper (optional)
             The object use to map from original filenames to cached filenames.
             Only one of this and ``same_names`` should be specified.
-        cache_storage_mode: int (optional)
-            Permission mode used when creating the cache storage directory,
+        cache_storage_mode: int or str (optional)
+            Permission mode used for the writable cache storage directory,
             e.g. ``0o700``. The default of ``None`` leaves the directory at
             the system default (governed by the umask), which is the existing
             behaviour. Pass an octal mode such as ``0o700`` to keep the cache
             directory, and so the cached data files within it, readable by the
-            owner only.
+            owner only. A string such as ``"0o700"`` is also accepted, for
+            config files and environment variables. The mode must grant the
+            owner read, write and execute. On POSIX, if the mode is owner-only
+            (such as ``0o700``), an existing directory must be owned by the
+            current user (as must a symlink pointing to it), and any
+            permissions wider than ``cache_storage_mode`` are tightened. If
+            the mode grants group or other access (such as ``0o770``), a
+            directory owned by another user can be shared when its group is
+            one of the current user's groups and its permissions are not
+            wider than ``cache_storage_mode``.
         cache_metadata_name: str (optional)
             Name of the file holding the cache metadata inside each cache
             storage directory, "cache" by default. With ``same_names=True``
@@ -211,6 +284,8 @@ class CachingFileSystem(ChainedFileSystem):
                 storage = [cache_storage]
             else:
                 storage = cache_storage
+        if cache_storage_mode is not None:
+            cache_storage_mode = _validate_storage_mode(cache_storage_mode)
         self.cache_storage_mode = cache_storage_mode
         self.cache_metadata_name = cache_metadata_name
         self._makedirs(storage[-1])
@@ -266,6 +341,7 @@ class CachingFileSystem(ChainedFileSystem):
             os.makedirs(path, exist_ok=True)
         else:
             os.makedirs(path, exist_ok=True, mode=self.cache_storage_mode)
+            _enforce_storage_mode(path, self.cache_storage_mode)
 
     def _mkcache(self):
         self._makedirs(self.storage[-1])
