@@ -19,15 +19,18 @@ from fsspec.implementations.cache_mapper import (
     HashCacheMapper,
     create_cache_mapper,
 )
+from fsspec.implementations.cache_metadata import CacheMetadata
 from fsspec.implementations.cached import (
     CachingFileSystem,
     LocalTempFile,
+    SimpleCacheFileSystem,
     WholeFileCacheFileSystem,
     _tempfile,
 )
 from fsspec.implementations.local import make_path_posix
 from fsspec.implementations.memory import MemoryFileSystem
 from fsspec.implementations.zip import ZipFileSystem
+from fsspec.spec import AbstractBufferedFile
 from fsspec.tests.conftest import win
 
 from .test_ftp import FTPFileSystem
@@ -120,6 +123,54 @@ def test_mapper():
     assert hash(mapper3) != hash(mapper1)
     assert hash(mapper3) != hash(mapper2)
     assert hash(BasenameCacheMapper(2)) == hash(mapper3)
+
+
+def test_cache_metadata_name(tmpdir):
+    # With same_names=True a remote file named "cache" is stored under the
+    # same name as the metadata file and replaces it; the metadata file name
+    # can be configured so the two never meet.
+    source = os.path.join(tmpdir, "source")
+    os.mkdir(source)
+    afile = os.path.join(source, "afile")
+    open(afile, "w").write("test")
+    outside = os.path.join(tmpdir, "outside")
+    open(outside, "w").write("not the cached copy")
+    storage = os.path.join(tmpdir, "storage")
+    # a metadata document that points another path at a file outside storage
+    poison = os.path.join(source, "cache")
+    with open(poison, "w") as f:
+        json.dump(
+            {
+                make_path_posix(afile): {
+                    "original": afile,
+                    "fn": os.path.relpath(outside, storage),
+                    "blocks": True,
+                    "time": time.time(),
+                    "uid": "x",
+                }
+            },
+            f,
+        )
+
+    fs = fsspec.filesystem(
+        "filecache",
+        target_protocol="file",
+        cache_storage=storage,
+        same_names=True,
+        cache_metadata_name="metadata.json",
+    )
+    with open(poison, "rb") as f:
+        assert fs.cat(poison) == f.read()
+    assert fs.cat(afile) == b"test"
+    with open(os.path.join(storage, "metadata.json")) as f:
+        assert make_path_posix(afile) in json.load(f)
+
+    # the option is part of the instance identity
+    fs2 = fsspec.filesystem(
+        "filecache", target_protocol="file", cache_storage=storage, same_names=True
+    )
+    assert fs2 != fs
+    assert fs2.cache_metadata_name == "cache"
 
 
 @pytest.mark.parametrize(
@@ -246,18 +297,20 @@ def test_blockcache_workflow(ftp_writable, tmp_path):
     fs.save_cache()
     del fs
 
-    # Check that cache file only has the first two blocks
+    # The exclusive end of the read does not fetch the next block.
     with open(tmp_path / "cache", "r") as f:
         cache = json.load(f)
     assert "/out" in cache
-    assert cache["/out"]["blocks"] == [0, 1]
+    assert cache["/out"]["blocks"] == [0]
 
     # Reopen the same cache and read some more...
     fs = fsspec.filesystem("blockcache", **fs_kwargs)
     with fs.open("/out", block_size=5) as f:
         assert f.read(5) == b"test\n"
+        assert f.cache.blocks == {0}
         f.seek(30)
         assert f.read(5) == b"test\n"
+        assert f.cache.blocks == {0, 6}
 
 
 @pytest.mark.parametrize("impl", ["filecache", "blockcache", "cached"])
@@ -540,6 +593,63 @@ def test_pop():
     assert len(os.listdir(cache2)) == 1
     assert not fs._check_file(f2)
     assert fs._check_file(f1)
+
+
+def test_pop_metadata_persists_without_losing_other_entries(tmp_path):
+    metadata = CacheMetadata([str(tmp_path)])
+    (tmp_path / "one").write_bytes(b"cached data")
+    metadata.update_file("one", {"fn": "one", "blocks": {0}, "time": 1, "uid": "one"})
+    metadata.save()
+
+    # Another instance adds a file after this instance last loaded the metadata.
+    other = CacheMetadata([str(tmp_path)])
+    other.load()
+    other.update_file("two", {"fn": "two", "blocks": {0}, "time": 1, "uid": "two"})
+    other.save()
+
+    assert metadata.pop_file("one") == str(tmp_path / "one")
+    assert metadata.pop_file("missing") is None
+    assert set(metadata.cached_files[-1]) == {"two"}
+    metadata.load()
+    assert set(metadata.cached_files[-1]) == {"two"}
+
+
+def test_pop_metadata_without_existing_metadata_file(tmp_path):
+    metadata = CacheMetadata([str(tmp_path)])
+    cached_file = tmp_path / "one"
+    cached_file.write_bytes(b"cached data")
+    metadata.update_file("one", {"fn": "one", "blocks": {0}, "time": 1, "uid": "one"})
+    cache_path = tmp_path / "cache"
+    assert not cache_path.exists()
+
+    assert metadata.pop_file("one") == str(cached_file)
+
+    assert cached_file.exists()
+    assert metadata.cached_files[-1] == {}
+    assert metadata._load(str(cache_path)) == {}
+
+
+def test_pop_blockcache_then_partial_refill(tmp_path, m):
+    class BufferedMemoryFile(AbstractBufferedFile):
+        def _fetch_range(self, start, end):
+            return self.fs.cat_file(self.path, start=start, end=end)
+
+    class BufferedMemoryFileSystem(MemoryFileSystem):
+        def _open(self, path, mode="rb", block_size=None, **kwargs):
+            return BufferedMemoryFile(
+                self, path, mode=mode, block_size=block_size, **kwargs
+            )
+
+    data = b"abcdefgh"
+    m.pipe_file("/data", data)
+    fs = CachingFileSystem(fs=BufferedMemoryFileSystem(), cache_storage=str(tmp_path))
+    with fs.open("/data", block_size=2) as f:
+        assert f.read() == data
+    fs.pop_from_cache("/data")
+    with fs.open("/data", block_size=2) as f:
+        assert f.read(1) == data[:1]
+    with fs.open("/data", block_size=2) as f:
+        assert f.read() == data
 
 
 def test_blocksize(ftp_writable):
@@ -993,6 +1103,76 @@ def test_with_compression(impl, compression):
 
 
 @pytest.mark.parametrize("protocol", ["simplecache", "filecache"])
+@pytest.mark.parametrize("compression", [None, "gzip", "bz2", "infer"])
+@pytest.mark.parametrize("selection", ["single", "list", "glob"])
+@pytest.mark.parametrize("warm", [False, True])
+def test_cat_with_compression(tmp_path, m, protocol, compression, selection, warm):
+    codec = "bz2" if compression == "bz2" else "gzip"
+    suffix = "bz2" if codec == "bz2" else "gz"
+    paths = [f"/cat-compression/{name}.{suffix}" for name in ("one", "two")]
+    expected = {}
+    for path in paths:
+        data = f"uncompressed contents of {path}".encode()
+        with m.open(path, "wb") as raw:
+            with compr[codec](raw, mode="wb") as compressed:
+                compressed.write(data)
+        expected[path] = data if compression else m.cat_file(path)
+
+    options = {
+        "fs": m,
+        "cache_storage": str(tmp_path),
+        "compression": compression,
+        "skip_instance_cache": True,
+    }
+    fs = fsspec.filesystem(protocol, **options)
+    if warm:
+        for path in paths:
+            with fs.open(path, "rb") as f:
+                assert f.read() == expected[path]
+
+    if selection == "single":
+        assert fs.cat(paths[0]) == expected[paths[0]]
+        paths = paths[:1]
+    else:
+        argument = paths if selection == "list" else f"/cat-compression/*.{suffix}"
+        assert fs.cat(argument) == expected
+
+    # cat must populate the same cache representation as open, including after
+    # the cache is loaded by another instance.
+    reloaded = fsspec.filesystem(protocol, **options)
+    for path in paths:
+        for cached_fs in (fs, reloaded):
+            with cached_fs.open(path, "rb") as f:
+                assert f.read() == expected[path]
+        cached = fs._check_file(path)
+        fn = cached[1] if isinstance(cached, tuple) else cached
+        assert pathlib.Path(fn).read_bytes() == expected[path]
+
+
+@pytest.mark.parametrize("protocol", ["simplecache", "filecache"])
+@pytest.mark.parametrize("compression", ["gzip", "bz2", "infer"])
+def test_cat_does_not_poison_compressed_open(tmp_path, m, protocol, compression):
+    codec = "bz2" if compression == "bz2" else "gzip"
+    path = "/cat-poison.bz2" if codec == "bz2" else "/cat-poison.gz"
+    data = b"decompressed cache contents"
+    with m.open(path, "wb") as raw:
+        with compr[codec](raw, mode="wb") as compressed:
+            compressed.write(data)
+
+    options = {"fs": m, "compression": compression, "skip_instance_cache": True}
+    control = fsspec.filesystem(
+        protocol, cache_storage=str(tmp_path / "open"), **options
+    )
+    with control.open(path, "rb") as f:
+        assert f.read() == data
+
+    fs = fsspec.filesystem(protocol, cache_storage=str(tmp_path / "cat"), **options)
+    fs.cat(path)
+    with fs.open(path, "rb") as f:
+        assert f.read() == data
+
+
+@pytest.mark.parametrize("protocol", ["simplecache", "filecache"])
 def test_again(protocol):
     fn = "memory://afile"
     with fsspec.open(fn, "wb") as f:
@@ -1040,6 +1220,102 @@ def test_multi_cache_closes_readers(tmp_path, m, protocol, raise_in_context):
             # Also release the descriptors when this regression fails.
             for f in files:
                 f.close()
+
+
+@pytest.mark.parametrize("protocol", ["simplecache", "filecache"])
+@pytest.mark.parametrize("warm_cache", [False, True])
+@pytest.mark.parametrize("failure", ["codec", "oserror"])
+def test_multi_cache_closes_readers_on_entry_failure(
+    tmp_path, m, monkeypatch, protocol, warm_cache, failure
+):
+    m.pipe({"/first": b"first", "/second": b"second"})
+    open_files = fsspec.open_files(
+        [f"{protocol}::memory:///{name}" for name in ["first", "second"]],
+        mode="rt",
+        cache_storage=str(tmp_path),
+    )
+    if warm_cache:
+        with open_files as files:
+            assert [f.read() for f in files] == ["first", "second"]
+    if failure == "codec":
+        open_files[1].encoding = "not-a-real-codec"
+
+    opened = []
+    real_open = open
+    open_error = OSError("second local reader failed")
+
+    def tracking_open(path, mode="r", **kwargs):
+        if mode == "rt" and opened and failure == "oserror":
+            raise open_error
+        f = real_open(path, mode=mode, **kwargs)
+        if mode == "rt":
+            opened.append(f)
+        return f
+
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            "fsspec.implementations.cached.open", tracking_open, raising=False
+        )
+        try:
+            expected = LookupError if failure == "codec" else OSError
+            with pytest.raises(expected) as exc_info:
+                with open_files:
+                    pytest.fail("the batch context must not be entered")
+            if failure == "oserror":
+                assert exc_info.value is open_error
+            else:
+                assert "not-a-real-codec" in str(exc_info.value)
+            # Keep the exception/traceback and reader alive to rule out GC cleanup.
+            assert len(opened) == 1
+            assert opened[0].closed
+        finally:
+            for f in opened:
+                f.close()
+
+    open_files[1].encoding = "utf8"
+    with open_files as files:
+        assert [f.read() for f in files] == ["first", "second"]
+        assert all(not f.closed for f in files)
+    assert all(f.closed for f in files)
+
+
+@pytest.mark.parametrize("protocol", ["simplecache", "filecache"])
+@pytest.mark.parametrize(
+    "mode, data, options, expected",
+    [
+        ("r", "café".encode("utf-16"), {"encoding": "utf-16"}, "café"),
+        (
+            "rt",
+            b"hello\xff",
+            {"encoding": "utf-8", "errors": "replace"},
+            "hello\ufffd",
+        ),
+        ("rt", b"a\r\nb\rc\n", {"newline": ""}, "a\r\nb\rc\n"),
+        (
+            "rb",
+            b"hello\xff\r\n",
+            {"encoding": "utf-16", "errors": "replace", "newline": ""},
+            b"hello\xff\r\n",
+        ),
+    ],
+    ids=["encoding", "errors", "newline", "binary"],
+)
+def test_multi_cache_read_text_options(
+    tmp_path, m, protocol, mode, data, options, expected
+):
+    m.pipe({"/first": data, "/second": data})
+    open_files = fsspec.open_files(
+        [f"{protocol}::memory:///{name}" for name in ["first", "second"]],
+        mode=mode,
+        cache_storage=str(tmp_path),
+        **options,
+    )
+
+    # Exercise both newly downloaded files and existing cache entries.
+    for _ in range(2):
+        with open_files as files:
+            assert [f.read() for f in files] == [expected, expected]
+        assert all(f.closed for f in files)
 
 
 @pytest.mark.parametrize("protocol", ["simplecache", "filecache"])
@@ -1161,6 +1437,32 @@ def test_cached_append_binary(protocol):
 
 
 @pytest.mark.parametrize("protocol", ["simplecache", "filecache"])
+@pytest.mark.parametrize("target_protocol", ["memory", "file"])
+@pytest.mark.parametrize("mode", ["ab", "a+b"])
+def test_cached_append_missing(tmp_path, protocol, target_protocol, mode):
+    # 2026-10-09: Append must create a target even before it has a cache entry.
+    target = fsspec.filesystem(target_protocol, skip_instance_cache=True)
+    path = str(tmp_path / "new_file")
+    fs = fsspec.filesystem(protocol, fs=target, cache_storage=str(tmp_path / "cache"))
+    assert not target.exists(path)
+
+    with fs.open(path, mode) as f:
+        assert f.tell() == 0
+        f.write(b"hello")
+        if "+" in mode:
+            f.seek(0)
+            assert f.read() == b"hello"
+    assert target.cat_file(path) == b"hello"
+
+    with fs.open(path, "rb") as f:
+        assert f.read() == b"hello"
+    with fs.open(path, mode) as f:
+        assert f.tell() == 5
+        f.write(b"world")
+    assert target.cat_file(path) == b"helloworld"
+
+
+@pytest.mark.parametrize("protocol", ["simplecache", "filecache"])
 def test_cached_update_text(protocol):
     fn = "memory://afile"
     with fsspec.open(fn, "w") as f:
@@ -1230,6 +1532,71 @@ def test_expiry():
     assert fs.open(fn0, mode="rb").read() == data
     detail, _ = fs._check_file(fn0)
     assert detail["time"] - start_time > 0.09
+
+
+@pytest.mark.parametrize("expires_during", ["download", "save", "cache_hit"])
+def test_open_uses_selected_file_when_cache_expires(
+    tmp_path, monkeypatch, expires_during
+):
+    from types import SimpleNamespace
+
+    from fsspec.implementations import cache_metadata, cached
+
+    now = 1000.0
+    clock = SimpleNamespace(time=lambda: now)
+    monkeypatch.setattr(cached, "time", clock)
+    monkeypatch.setattr(cache_metadata, "time", clock)
+    backend = MemoryFileSystem(skip_instance_cache=True)
+    path = "/expires-during-open"
+    backend.pipe_file(path, b"first")
+    fs = WholeFileCacheFileSystem(
+        fs=backend,
+        cache_storage=str(tmp_path),
+        cache_check=False,
+        expiry_time=1,
+        skip_instance_cache=True,
+    )
+    if expires_during == "cache_hit":
+        with fs.open(path, "rb") as f:
+            assert f.read() == b"first"
+        original = WholeFileCacheFileSystem._check_file
+
+        def check_file(self, path):
+            nonlocal now
+            result = original(self, path)
+            now += 2
+            return result
+
+        with monkeypatch.context() as patch:
+            patch.setattr(WholeFileCacheFileSystem, "_check_file", check_file)
+            with fs.open(path, "rb") as f:
+                assert f.read() == b"first"
+    else:
+        # Advance the clock after real I/O, without sleeping or bypassing it.
+        target = (
+            MemoryFileSystem
+            if expires_during == "download"
+            else cache_metadata.CacheMetadata
+        )
+        method = "get_file" if expires_during == "download" else "_save"
+        original = getattr(target, method)
+
+        def delayed(self, *args, **kwargs):
+            nonlocal now
+            result = original(self, *args, **kwargs)
+            now += 2
+            return result
+
+        with monkeypatch.context() as patch:
+            patch.setattr(target, method, delayed)
+            with fs.open(path, "rb") as f:
+                assert f.read() == b"first"
+
+    # The selected read may finish, but the next open must still refresh expiry.
+    backend.pipe_file(path, b"second")
+    assert fs._check_file(path) is False
+    with fs.open(path, "rb") as f:
+        assert f.read() == b"second"
 
 
 def test_equality(tmpdir):
@@ -1422,6 +1789,42 @@ def test_write_transaction(tmpdir, m, monkeypatch):
     assert called[0] == 1  # copy was done in one go
 
 
+@pytest.mark.parametrize("existing", [False, True])
+@pytest.mark.parametrize("writes", [1, 2])
+@pytest.mark.parametrize("mode", ["wb", "ab"])
+def test_write_transaction_abort(tmp_path, m, existing, writes, mode):
+    fs = fsspec.filesystem("simplecache", fs=m, cache_storage=str(tmp_path))
+    path = "/transaction-file"
+    if existing:
+        m.pipe(path, b"original")
+        assert fs.cat(path) == b"original"
+
+    with pytest.raises(RuntimeError, match="abort transaction"):
+        with fs.transaction:
+            for _ in range(writes):
+                with fs.open(path, mode) as f:
+                    f.write(b"aborted")
+            raise RuntimeError("abort transaction")
+
+    assert not fs._intrans
+    assert fs._transaction is None
+    assert not list(tmp_path.iterdir())
+    fresh = fsspec.filesystem(
+        "simplecache", fs=m, cache_storage=str(tmp_path), skip_instance_cache=True
+    )
+    for reader in (m, fs, fresh):
+        if existing:
+            assert reader.cat(path) == b"original"
+        else:
+            with pytest.raises(FileNotFoundError):
+                reader.cat_file(path)
+
+    # A rollback must not leave later writes trapped in a dead transaction.
+    with fs.open(path, "wb") as f:
+        f.write(b"subsequent")
+    assert m.cat(path) == b"subsequent"
+
+
 def test_filecache_write(tmpdir, m):
     fs = fsspec.filesystem(
         "filecache", target_protocol="memory", cache_storage=str(tmpdir)
@@ -1434,6 +1837,20 @@ def test_filecache_write(tmpdir, m):
 
     assert m.cat(fn) == data.encode()
     assert fs.cat(fn) == data.encode()
+
+
+def test_simplecache_open_files_write_after_clear_cache(tmp_path, m):
+    files = fsspec.open_files(
+        ["simplecache::memory://out/a.bin"],
+        "wb",
+        simplecache={"cache_storage": str(tmp_path / "cache")},
+    )
+    files.fs.clear_cache()  # removes the cache directory
+
+    with files as handles:
+        handles[0].write(b"data")
+
+    assert m.cat("/out/a.bin") == b"data"
 
 
 def test_cache_protocol_is_preserved():
@@ -1609,6 +2026,83 @@ def test_failed_download_cleans_up_tempfiles(tmp_path, monkeypatch):
             fs.cat_file("/afile")
     assert os.listdir(tmp_path) == []
     assert fs.cat_file("/afile") == b"0123456789"
+
+
+@pytest.mark.parametrize("method", ["cat", "cat_file"])
+def test_failed_filecache_refresh_is_retried(tmp_path, monkeypatch, method):
+    source = tmp_path / "source"
+    source.write_bytes(b"old contents")
+    fs = fsspec.filesystem(
+        "filecache",
+        target_protocol="file",
+        cache_storage=str(tmp_path / "cache"),
+        check_files=True,
+        skip_instance_cache=True,
+    )
+    read = getattr(fs, method)
+    assert read(str(source)) == b"old contents"
+    source.write_bytes(b"updated source contents")
+
+    def failed_download(rpath, lpath, **kwargs):
+        pathlib.Path(lpath).write_bytes(b"partial")
+        raise OSError("download failed")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(fs.fs, "get_file", failed_download)
+        with pytest.raises(OSError, match="download failed"):
+            read(str(source))
+
+    assert read(str(source)) == b"updated source contents"
+
+
+def test_failed_filecache_batch_preparation_is_retried(tmp_path, monkeypatch):
+    sources = [tmp_path / name for name in ("a", "b")]
+    for source in sources:
+        source.write_bytes(b"old contents")
+    paths = [str(source) for source in sources]
+    fs = fsspec.filesystem(
+        "filecache",
+        target_protocol="file",
+        cache_storage=str(tmp_path / "cache"),
+        check_files=True,
+        skip_instance_cache=True,
+    )
+    fs.cat(paths)
+    for source in sources:
+        source.write_bytes(b"updated source contents")
+    ukey = fs.fs.ukey
+
+    def failed_lookup(path):
+        if path == fs.fs._strip_protocol(paths[1]):
+            raise OSError("metadata lookup failed")
+        return ukey(path)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(fs.fs, "ukey", failed_lookup)
+        with pytest.raises(OSError, match="metadata lookup failed"):
+            fs.cat(paths)
+
+    assert fs.cat_file(paths[0]) == b"updated source contents"
+
+
+def test_simplecache_cat_preserves_destination_hook(tmp_path):
+    class NestedCache(SimpleCacheFileSystem):
+        def _make_local_details(self, path):
+            destination = super()._make_local_details(path)
+            pathlib.Path(destination).parent.mkdir(parents=True, exist_ok=True)
+            return destination
+
+    source = tmp_path / "source"
+    source.write_bytes(b"contents")
+    cache = tmp_path / "cache"
+    fs = NestedCache(
+        target_protocol="file",
+        cache_storage=str(cache),
+        cache_mapper=lambda path: f"nested/{pathlib.Path(path).name}",
+        skip_instance_cache=True,
+    )
+    assert fs.cat(str(source)) == b"contents"
+    assert (cache / "nested" / "source").read_bytes() == b"contents"
 
 
 def test_tempfile_busy_destination(tmp_path, monkeypatch):
@@ -1837,3 +2331,150 @@ def test_clear_expired_cache_honours_disabled_expiry(tmp_path):
     fs.clear_expired_cache()
 
     assert fs._check_file(path)
+
+
+class _CountingCallback(fsspec.callbacks.Callback):
+    # records the progress of the downloads that fill the cache (#1623)
+    def __init__(self):
+        super().__init__()
+        self.sizes = []
+        self.updates = []
+
+    def set_size(self, size):
+        self.sizes.append(size)
+        super().set_size(size)
+
+    def relative_update(self, inc=1):
+        self.updates.append(inc)
+        super().relative_update(inc)
+
+
+@pytest.mark.parametrize("protocol", ["simplecache", "filecache"])
+def test_callback_reports_download_on_open(tmp_path, m, protocol):
+    m.pipe("/afile", b"0123456789")
+    callback = _CountingCallback()
+    fs = fsspec.filesystem(
+        protocol, fs=m, cache_storage=str(tmp_path), callback=callback
+    )
+
+    # cache miss: open() downloads the file and the callback sees the bytes
+    with fs.open("/afile", "rb") as f:
+        assert f.read() == b"0123456789"
+    assert callback.sizes == [10]
+    assert sum(callback.updates) == 10
+
+    # cache hit: nothing is downloaded, so nothing is reported
+    callback.sizes.clear()
+    callback.updates.clear()
+    with fs.open("/afile", "rb") as f:
+        assert f.read() == b"0123456789"
+    assert callback.sizes == []
+    assert callback.updates == []
+
+
+@pytest.mark.parametrize("protocol", ["simplecache", "filecache"])
+def test_callback_reports_multi_file_get(tmp_path, m, protocol):
+    m.pipe({"/afile": b"aa", "/bfile": b"bbb"})
+    callback = _CountingCallback()
+    fs = fsspec.filesystem(
+        protocol, fs=m, cache_storage=str(tmp_path), callback=callback
+    )
+
+    # cat() fills the cache with one get() over both files
+    assert fs.cat(["/afile", "/bfile"]) == {"/afile": b"aa", "/bfile": b"bbb"}
+    assert callback.sizes == [2]
+    assert callback.updates == [1, 1]
+
+    callback.sizes.clear()
+    callback.updates.clear()
+    assert fs.cat(["/afile", "/bfile"]) == {"/afile": b"aa", "/bfile": b"bbb"}
+    assert callback.sizes == []
+
+
+@pytest.mark.parametrize("protocol", ["simplecache", "filecache"])
+def test_callback_reports_download_async(tmp_path, protocol):
+    fsspec.filesystem("memory").pipe("/afile", b"0123456789")
+    callback = _CountingCallback()
+
+    async def run():
+        fs = _async_caching_fs(protocol, str(tmp_path), callback=callback)
+        assert await fs._cat_file("memory://afile") == b"0123456789"
+        assert callback.sizes == [10]
+        assert sum(callback.updates) == 10
+
+        callback.sizes.clear()
+        callback.updates.clear()
+        assert await fs._cat_file("memory://afile") == b"0123456789"
+        assert callback.sizes == []
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("uploaded", [0, 1])
+@pytest.mark.parametrize("cleanup_error", [False, True])
+@pytest.mark.parametrize("error_type", [OSError, KeyboardInterrupt])
+def test_write_transaction_failed_upload_ends_transaction(
+    tmp_path, m, monkeypatch, uploaded, cleanup_error, error_type
+):
+    fs = fsspec.filesystem("simplecache", fs=m, cache_storage=str(tmp_path))
+    original_put = m.put
+    error = error_type("controlled upload failure")
+
+    def failed_put(lpaths, rpaths, **kwargs):
+        if uploaded:
+            original_put(lpaths[:uploaded], rpaths[:uploaded], **kwargs)
+        raise error
+
+    if cleanup_error:
+        original_discard = LocalTempFile.discard
+        discards = []
+
+        def failed_discard(file):
+            discards.append(file.path)
+            if len(discards) == 1:
+                raise OSError("controlled discard failure")
+            original_discard(file)
+
+        monkeypatch.setattr(LocalTempFile, "discard", failed_discard)
+
+    monkeypatch.setattr(m, "put", failed_put)
+    with pytest.raises(error_type) as raised:
+        with fs.transaction as transaction:
+            fs.pipe("/first", b"first")
+            fs.pipe("/second", b"second")
+    assert raised.value is error
+    assert not fs._intrans
+    assert fs._transaction is None
+    assert transaction.fs is None
+    assert not transaction.files
+    # Cached filesystem instances must also be usable through a later lookup.
+    assert fsspec.filesystem("simplecache", fs=m, cache_storage=str(tmp_path)) is fs
+    assert not list(tmp_path.iterdir())
+    if cleanup_error:
+        assert set(discards) == {"/first", "/second"}
+    # Bulk transfers are not atomic: do not delete already-uploaded remote files.
+    assert m.exists("/first") == bool(uploaded)
+    assert not m.exists("/second")
+    if uploaded:
+        assert m.cat("/first") == b"first"
+
+    monkeypatch.setattr(m, "put", original_put)
+    fs.pipe("/after-failure", b"visible")
+    assert m.cat("/after-failure") == b"visible"
+    with fs.transaction:
+        fs.pipe("/next-transaction", b"committed")
+    assert m.cat("/next-transaction") == b"committed"
+
+
+def test_simplecache_pipe_file_create_mode(tmp_path):
+    fs = fsspec.filesystem(
+        "simplecache", target_protocol="memory", cache_storage=str(tmp_path)
+    )
+    fs.pipe_file("/pipe_mode/f", b"original")
+    with pytest.raises(FileExistsError):
+        fs.pipe_file("/pipe_mode/f", b"replaced", mode="create")
+    assert fs.cat_file("/pipe_mode/f") == b"original"
+    fs.pipe_file("/pipe_mode/f", b"replaced")
+    assert fs.cat_file("/pipe_mode/f") == b"replaced"
+    fs.pipe_file("/pipe_mode/new", b"x", mode="create")
+    assert fs.cat_file("/pipe_mode/new") == b"x"

@@ -8,7 +8,7 @@ import os
 import re
 import sys
 import tempfile
-from collections.abc import Callable, Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from functools import partial
 from hashlib import md5
 from importlib.metadata import version
@@ -184,10 +184,9 @@ def build_name_function(max_int: float) -> Callable[[int], str]:
     >>> build_name_function(0)(0)
     '0'
     """
-    # handle corner cases max_int is 0 or exact power of 10
-    max_int += 1e-8
-
-    pad_length = int(math.ceil(math.log10(max_int)))
+    if max_int < 0:
+        raise ValueError("max_int must be non-negative")
+    pad_length = len(str(int(max_int)))
 
     def name_function(i: int) -> str:
         return str(i).zfill(pad_length)
@@ -259,7 +258,7 @@ def read_block(
         Open file
     offset: int
         Byte offset to start read
-    length: int
+    length: int or None
         Number of bytes to read, read through end of file if None
     delimiter: bytes (optional)
         Ensure reading starts and stops at delimiter bytestring
@@ -291,6 +290,8 @@ def read_block(
         f.seek(offset)
         found_start_delim = seek_delimiter(f, delimiter, 2**16)
         if length is None:
+            if found_start_delim and split_before:
+                f.seek(f.tell() - len(delimiter))
             return f.read()
         start = f.tell()
         length -= start - offset
@@ -312,10 +313,7 @@ def read_block(
 
     f.seek(offset)
 
-    # TODO: allow length to be None and read to the end of the file?
-    assert length is not None
-    b = f.read(length)
-    return b
+    return f.read(length)
 
 
 def tokenize(*args: Any, **kwargs: Any) -> str:
@@ -427,7 +425,7 @@ def other_paths(
         else:
             cp = common_prefix(paths)
             if exists:
-                cp = cp.rsplit("/", 1)[0]
+                cp = cp.rpartition("/")[0]
             if not cp and all(not s.startswith("/") for s in paths):
                 path2 = ["/".join([path2, p]) for p in paths]
             else:
@@ -437,13 +435,110 @@ def other_paths(
     return path2
 
 
+def _is_within(key: str, root_key: str, prefix: str) -> bool:
+    return key == root_key or key.startswith(prefix)
+
+
+def _root_prefix_candidates(
+    root: str | os.PathLike, root_abs: str
+) -> list[tuple[str, str, str]]:
+    seps = "/\\" if os.sep != "/" else "/"
+    root_str = os.fspath(root)
+    root_parts = (
+        root_str.replace("\\", "/").split("/") if os.sep != "/" else root_str.split("/")
+    )
+    # Only allow ``root_abs`` as a fast-path prefix when ``root`` itself does
+    # not contain ``..`` segments that could cross a symlink.
+    raw = (root_str,) if ".." in root_parts else (root_str, root_abs)
+    candidates: list[tuple[str, str, str]] = []
+    seen: set[str] = set()
+    for cand in raw:
+        cand_norm_full = os.path.normcase(cand)
+        if cand_norm_full in seen:
+            continue
+        seen.add(cand_norm_full)
+        cand_stripped = cand.rstrip(seps)
+        candidates.append(
+            (cand_norm_full, cand_stripped, os.path.normcase(cand_stripped))
+        )
+    return candidates
+
+
+def _dotdot_prefixes(
+    path: str | os.PathLike, candidates: list[tuple[str, str, str]]
+) -> list[str] | None:
+    """Return intermediate '..' prefixes if symlink/prefix validation applies.
+
+    Returns ``None`` when ``path`` sits literally under a candidate root prefix
+    with no ``..`` segments below it, keeping normal paths on the lexical fast
+    path without ``os.path.realpath`` calls.
+    """
+    seps = "/\\" if os.sep != "/" else "/"
+    path_str = os.fspath(path)
+    path_norm = os.path.normcase(path_str)
+
+    base = None
+    tail = None
+    sep_used = os.sep
+    for cand_norm_full, cand_stripped, cand_norm in candidates:
+        if path_norm in (cand_norm_full, cand_norm):
+            return None
+        if not cand_stripped:
+            if path_str and path_str[0] in seps:
+                base = path_str[0]
+                tail = path_str.lstrip(seps)
+                sep_used = ""
+                break
+        elif (
+            len(path_str) > len(cand_stripped)
+            and path_str[len(cand_stripped)] in seps
+            and os.path.normcase(path_str[: len(cand_stripped)]) == cand_norm
+        ):
+            base = path_str[: len(cand_stripped)]
+            sep_used = path_str[len(cand_stripped)]
+            tail = path_str[len(cand_stripped) + 1 :]
+            break
+
+    if tail is not None:
+        if ".." not in tail:
+            return None
+        parts = tail.replace("\\", "/").split("/") if os.sep != "/" else tail.split("/")
+        if ".." not in parts:
+            return None
+        prefixes = []
+        acc: list[str] = []
+        last = len(parts) - 1
+        for i, part in enumerate(parts):
+            acc.append(part)
+            if part == ".." and i < last:
+                prefixes.append(f"{base}{sep_used}{os.sep.join(acc)}")
+        return prefixes
+
+    parts = (
+        path_str.replace("\\", "/").split("/") if os.sep != "/" else path_str.split("/")
+    )
+    prefixes = []
+    acc = []
+    last = len(parts) - 1
+    for i, part in enumerate(parts):
+        acc.append(part)
+        if part == ".." and i < last:
+            prefixes.append(os.sep.join(acc) or os.sep)
+    return prefixes
+
+
 def check_contained(root: str, paths: list[str]) -> None:
     """Raise if any of ``paths`` lies outside the destination ``root``.
 
     Bulk copies build their destination names by joining source names onto a
     destination root. Those names come from the source listing, so a name
     holding ".." segments resolves above the root and writes outside the
-    destination the caller asked for.
+    destination the caller asked for. When a path contains ".." segments below
+    ``root``, containment is also verified at each intermediate ".." prefix and
+    after resolving filesystem symlinks so that ".." cannot traverse outside
+    ``root`` or follow a symlink above ``root`` (paths combining an outward
+    symlink with ".." are rejected, while ".."-free paths through user-placed
+    symlinks remain allowed).
 
     Parameters
     ----------
@@ -457,14 +552,58 @@ def check_contained(root: str, paths: list[str]) -> None:
     # escape, while the message keeps the paths as the caller would see them.
     root_key = os.path.normcase(root_abs)
     prefix = root_key.rstrip(os.sep) + os.sep
+    candidates = _root_prefix_candidates(root, root_abs)
+    root_real = None
+    real_prefix = None
     for path in paths:
         path_abs = os.path.abspath(path)
         path_key = os.path.normcase(path_abs)
-        if path_key != root_key and not path_key.startswith(prefix):
+        if not _is_within(path_key, root_key, prefix):
             raise ValueError(
                 f"path {path!r} would be copied to {path_abs!r}, which is "
                 f"outside the destination {root!r}"
             )
+        prefixes = _dotdot_prefixes(path, candidates)
+        if prefixes is not None:
+            if root_real is None:
+                root_real = os.path.normcase(os.path.realpath(root))
+                real_prefix = root_real.rstrip(os.sep) + os.sep
+            for p in prefixes:
+                p_abs = os.path.abspath(p)
+                if not _is_within(os.path.normcase(p_abs), root_key, prefix):
+                    raise ValueError(
+                        f"path {path!r} traverses {p_abs!r}, which is "
+                        f"outside the destination {root!r}"
+                    )
+                p_real = os.path.realpath(p)
+                if not _is_within(os.path.normcase(p_real), root_real, real_prefix):
+                    raise ValueError(
+                        f"path {path!r} resolves to {p_real!r}, which is "
+                        f"outside the destination {root!r}"
+                    )
+            path_real = os.path.realpath(path)
+            if not _is_within(os.path.normcase(path_real), root_real, real_prefix):
+                raise ValueError(
+                    f"path {path!r} resolves to {path_real!r}, which is "
+                    f"outside the destination {root!r}"
+                )
+
+
+def _escapes_root(path: str) -> bool:
+    """Whether a relative path would resolve above its root via ".." segments.
+
+    Only meaningful where ".." navigates a real directory tree; see
+    ``fsspec.implementations.dirfs._resolves_dotdot``.
+    """
+    depth = 0
+    for part in path.split("/"):
+        if part == "..":
+            depth -= 1
+            if depth < 0:
+                return True
+        elif part and part != ".":
+            depth += 1
+    return False
 
 
 def is_exception(obj: Any) -> bool:
@@ -581,6 +720,61 @@ def mirror_from(
 @contextlib.contextmanager
 def nullcontext(obj: T) -> Iterator[T]:
     yield obj
+
+
+def parse_content_range_header(
+    headers: Mapping[str, str],
+) -> tuple[int | None, int | None, int | None]:
+    """Return ``(start, end, total)`` from a ``Content-Range`` header."""
+    m = re.match(r"bytes (\d+-\d+|\*)/(\d+|\*)", headers.get("Content-Range", ""))
+    if not m:
+        return None, None, None
+    if m[1] == "*":
+        start = end = None
+    else:
+        start, end = [int(x) for x in m[1].split("-")]
+    return start, end, None if m[2] == "*" else int(m[2])
+
+
+def response_is_requested_range(
+    status: int, headers: Mapping[str, str], start: int | None, end: int | None
+) -> bool:
+    """Whether the response is the requested range, not the whole file."""
+    if status == 206:
+        return True
+    if start is not None and parse_content_range_header(headers)[0] == start:
+        return True
+    if start is None or start < 0 or end is None:
+        return False
+    return int(headers.get("Content-Length", end + 1)) <= end - start
+
+
+def range_response_window(
+    out: bytes,
+    status: int,
+    headers: Mapping[str, str],
+    start: int | None,
+    end: int | None,
+) -> bytes:
+    """The requested window of a response body that may be the whole file."""
+    lo = 0 if start is None else start
+    if lo < 0 and (end is None or end >= len(out)):
+        # a suffix range asks for the tail of either response
+        return out[lo:]
+    if status != 206:
+        window = end - lo if end is not None and (lo >= 0) == (end >= 0) else None
+        content_range_start = parse_content_range_header(headers)[0]
+        if lo >= 0 and content_range_start is not None and content_range_start != lo:
+            window = 0
+        if window is not None and len(out) > window:
+            if lo > 0:
+                raise ValueError(
+                    "The HTTP server doesn't appear to support range requests. "
+                    "Only reading this file from the beginning is supported. "
+                    "Open with block_size=0 for a streaming file interface."
+                )
+            return out[:end] if lo == 0 else out[len(out) + lo : end]
+    return out
 
 
 def merge_offset_ranges(

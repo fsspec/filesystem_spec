@@ -1,8 +1,12 @@
 import collections.abc
+import io
 import os.path
 import zipfile
+from contextlib import closing
+from io import BytesIO
 from pathlib import Path
 from shutil import make_archive
+from types import SimpleNamespace
 
 import pytest
 
@@ -22,6 +26,26 @@ def test_info():
             # Probe some specific fields of Zip archives.
             assert "CRC" in lhs
             assert "compress_size" in lhs
+
+
+def test_read_before_directory_catalog():
+    buffer = BytesIO()
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("folder/item", b"first")
+        archive.writestr("./folder//item", b"replacement")
+    buffer.seek(0)
+    with closing(ZipFileSystem(buffer)) as fs:
+        with fs.open("folder/item", "rb") as file:
+            assert file.name == "folder/item"
+            assert file.size == len(b"replacement")
+            assert file.read() == b"replacement"
+        assert fs.cat_file("folder/item", start=-5) == b"ement"
+        assert fs.dir_cache is None
+        info = fs.info("folder/item")
+        assert info["filename"] == "./folder//item"
+        assert info["size"] == len(b"replacement")
+        assert fs.ls("folder", detail=False) == ["folder/item"]
+        assert fs.cat_file("folder/item") == b"replacement"
 
 
 def test_fsspec_get_mapper():
@@ -64,6 +88,105 @@ def test_write_seek(m):
     with m.open("afile.zip", "rb") as f:
         fs = fsspec.filesystem("zip", fo=f)
         assert fs.cat("another") == b"hi"
+
+
+@pytest.mark.parametrize("backend", ["memory", "file"])
+def test_close_publishes_cached_archive(m, tmp_path, backend):
+    path = "closed.zip" if backend == "memory" else str(tmp_path / "closed.zip")
+    target = m if backend == "memory" else fsspec.filesystem("file")
+    fs = ZipFileSystem(
+        f"simplecache::{backend}://{path}",
+        mode="w",
+        target_options={"simplecache": {"cache_storage": str(tmp_path / "cache")}},
+    )
+    fs.pipe_file("data.jsonl", b'{"text":"example"}\n')
+    fs.close()
+
+    # Keep fs alive: publishing must not depend on its destructor.
+    assert target.exists(path)
+    with zipfile.ZipFile(io.BytesIO(target.cat_file(path))) as archive:
+        assert archive.namelist() == ["data.jsonl"]
+        assert archive.read("data.jsonl") == b'{"text":"example"}\n'
+    assert fs.fo.closed
+    fs.close()
+
+
+def test_close_releases_open_file_context(m, tmp_path):
+    of = fsspec.open(
+        "simplecache::memory://context.zip",
+        "wb",
+        simplecache={"cache_storage": str(tmp_path)},
+    )
+    fs = ZipFileSystem(of, mode="w")
+    fs.pipe_file("member", b"complete")
+    fs.close()
+
+    assert m.exists("context.zip")
+    assert of.fobjects == []
+    fs.close()
+
+
+def test_close_releases_owned_read_handle(m):
+    writer = ZipFileSystem("memory://read.zip", mode="w")
+    writer.pipe_file("member", b"complete")
+    writer.close()
+    fs = ZipFileSystem("memory://read.zip")
+    fs.close()
+
+    assert fs.of.fobjects == []
+    fs.close()
+
+
+@pytest.mark.parametrize("backend", ["buffer", "file"])
+def test_close_keeps_caller_file_open(tmp_path, backend):
+    fo = io.BytesIO() if backend == "buffer" else open(tmp_path / "borrowed.zip", "w+b")
+    with fo:
+        fs = ZipFileSystem(fo, mode="w")
+        fs.pipe_file("member", b"complete")
+        fs.close()
+        fs.close()
+
+        assert not fo.closed
+        fo.seek(0)
+        with zipfile.ZipFile(fo) as archive:
+            assert archive.read("member") == b"complete"
+
+
+def test_close_with_open_member_can_be_retried(m, tmp_path):
+    fs = ZipFileSystem(
+        "simplecache::memory://retry.zip",
+        mode="w",
+        target_options={"simplecache": {"cache_storage": str(tmp_path)}},
+    )
+    with fs.open("member", "wb") as member:
+        member.write(b"complete")
+        with pytest.raises(ValueError, match="open writing handle"):
+            fs.close()
+        assert not fs.fo.closed
+        assert not m.exists("retry.zip")
+
+    fs.close()
+    with zipfile.ZipFile(io.BytesIO(m.cat_file("retry.zip"))) as archive:
+        assert archive.read("member") == b"complete"
+
+
+def test_close_propagates_cached_upload_error(m, tmp_path, monkeypatch):
+    fs = ZipFileSystem(
+        "simplecache::memory://failed.zip",
+        mode="w",
+        target_options={"simplecache": {"cache_storage": str(tmp_path)}},
+    )
+    fs.pipe_file("member", b"complete")
+
+    def fail_upload(*args, **kwargs):
+        # The ZIP central directory must be finalized before upload is attempted.
+        assert fs.zip.fp is None
+        raise OSError("upload failed")
+
+    monkeypatch.setattr(fs.fo, "commit", fail_upload)
+    with pytest.raises(OSError, match="upload failed"):
+        fs.close()
+    assert not m.exists("failed.zip")
 
 
 @pytest.mark.parametrize("prefix", ["", "/", "zip://", "zip:///"])
@@ -505,6 +628,29 @@ def test_find_with_and_without_slash_should_return_same_result(zip_file):
     assert zip_file_system.find("/dir2/") == zip_file_system.find("/dir2")
 
 
+def test_find_prefix_respects_component_boundaries_and_separator_aliases():
+    files = {
+        "part/train/a.jsonl": b"a",
+        "part/train/deeper/b.jsonl": b"b",
+        "part/training/c.jsonl": b"c",
+        "part/../keep.jsonl": b"d",
+    }
+    with tempzip(files) as z:
+        fs = ZipFileSystem(z)
+        try:
+            assert fs.find("part\\train\\", maxdepth=1) == ["part/train/a.jsonl"]
+            result = fs.find("zip:///part//./train", detail=True, withdirs=True)
+            assert set(result) == {
+                "part/train",
+                "part/train/a.jsonl",
+                "part/train/deeper",
+                "part/train/deeper/b.jsonl",
+            }
+            assert fs.find("part/..") == ["part/../keep.jsonl"]
+        finally:
+            fs.close()
+
+
 @pytest.mark.parametrize("prefix", ["/", "zip://", "zip:///"])
 def test_find_should_return_file_if_exact_match(zip_file, prefix):
     zip_file_system = ZipFileSystem(zip_file)
@@ -599,3 +745,162 @@ def test_mapper_default_for_missing_member(zip_with_one_member):
     assert mapper.__getitem__("missing.txt", default=b"fallback") == b"fallback"
     with pytest.raises(KeyError):
         mapper["missing.txt"]
+
+
+@pytest.mark.parametrize("member", ["directory/", "./directory/"])
+def test_reading_explicit_directory_raises_is_a_directory(member):
+    with BytesIO() as data:
+        with zipfile.ZipFile(data, "w") as archive:
+            archive.writestr(member, b"")
+            archive.writestr("empty.txt", b"")
+
+        fs = ZipFileSystem(data)
+        try:
+            with pytest.raises(IsADirectoryError), fs.open("directory"):
+                pass
+            assert fs.get_mapper().get("directory", b"fallback") == b"fallback"
+            assert fs.cat_file("empty.txt") == b""
+        finally:
+            fs.close()
+
+
+@pytest.mark.parametrize("method", ["pipe_file", "pipe"])
+@pytest.mark.parametrize("mode", ["create", "overwrite"])
+@pytest.mark.parametrize("existing", [False, True])
+def test_pipe_write_modes(method, mode, existing):
+    with BytesIO() as buffer:
+        fs = ZipFileSystem(buffer, mode="w")
+        try:
+            if existing:
+                fs.pipe_file("member", b"original")
+            write = getattr(fs, method)
+            if existing and mode == "create":
+                with pytest.raises(FileExistsError):
+                    write("member", b"replacement", mode=mode)
+                expected = b"original"
+            else:
+                if existing:
+                    with pytest.warns(UserWarning, match="Duplicate name"):
+                        write("member", b"replacement", mode=mode)
+                else:
+                    write("member", b"replacement", mode=mode)
+                expected = b"replacement"
+        finally:
+            fs.close()
+
+        buffer.seek(0)
+        with zipfile.ZipFile(buffer) as archive:
+            assert archive.read("member") == expected
+            assert archive.namelist() == (
+                ["member", "member"] if existing and mode == "overwrite" else ["member"]
+            )
+
+
+def test_pipe_invalid_write_mode_preserves_contents():
+    with BytesIO() as buffer:
+        fs = ZipFileSystem(buffer, mode="w")
+        try:
+            fs.pipe_file("member", b"original")
+
+            with pytest.raises(ValueError, match="Unsupported ZIP write mode"):
+                fs.pipe_file("member", b"replacement", mode="append")
+        finally:
+            fs.close()
+
+        buffer.seek(0)
+        with zipfile.ZipFile(buffer) as archive:
+            assert archive.read("member") == b"original"
+            assert archive.namelist() == ["member"]
+
+
+@pytest.mark.parametrize(
+    "member,path,separator",
+    [
+        ("member", "member\x00ignored", "/"),
+        ("dir/member", "dir\\member", "\\"),
+    ],
+)
+def test_pipe_create_checks_stored_member_name(monkeypatch, member, path, separator):
+    # Exercise ZipInfo name normalization without changing the global os module.
+    zip_os = SimpleNamespace(**{**vars(os), "sep": separator})
+    monkeypatch.setattr(zipfile, "os", zip_os)
+    with BytesIO() as buffer:
+        fs = ZipFileSystem(buffer, mode="w")
+        try:
+            fs.pipe_file(member, b"original")
+
+            with pytest.raises(FileExistsError):
+                fs.pipe_file(path, b"replacement", mode="create")
+        finally:
+            fs.close()
+
+        buffer.seek(0)
+        with zipfile.ZipFile(buffer) as archive:
+            assert archive.read(member) == b"original"
+            assert archive.namelist() == [member]
+
+
+def test_pipe_create_preserves_existing_archive_member():
+    with BytesIO() as buffer:
+        with zipfile.ZipFile(buffer, "w") as archive:
+            archive.writestr("member", b"original")
+        buffer.seek(0)
+        fs = ZipFileSystem(buffer, mode="a")
+        try:
+            with pytest.raises(FileExistsError):
+                fs.pipe_file("member", b"replacement", mode="create")
+        finally:
+            fs.close()
+
+        buffer.seek(0)
+        with zipfile.ZipFile(buffer) as archive:
+            assert archive.read("member") == b"original"
+            assert archive.namelist() == ["member"]
+
+
+@pytest.mark.parametrize("prefix", ["./", "././", "/", "//./"])
+def test_dot_and_slash_prefixed_members(prefix):
+    data = BytesIO()
+    with zipfile.ZipFile(data, "w") as archive:
+        archive.writestr(prefix, b"")
+        archive.writestr(prefix + "directory/", b"")
+        archive.writestr(prefix + "file", b"prefixed")
+        archive.writestr(prefix + "directory/./file", b"nested")
+        archive.writestr("plain", b"plain")
+        archive.writestr(".hidden", b"hidden")
+    data.seek(0)
+    fs = fsspec.filesystem("zip", fo=data)
+
+    assert fs.ls("", detail=False) == [".hidden", "directory", "file", "plain"]
+    assert fs.find("") == [".hidden", "directory/file", "file", "plain"]
+    assert fs.find("", withdirs=True) == [
+        ".hidden",
+        "directory",
+        "directory/file",
+        "file",
+        "plain",
+    ]
+    assert fs.ls("zip://./directory/", detail=False) == ["directory/file"]
+    assert fs.isdir("directory")
+    assert fs.info("file")["size"] == len(b"prefixed")
+    assert fs.cat_file("file") == fs.cat_file(prefix + "file") == b"prefixed"
+    assert fs.cat_file("zip:///./directory/file") == b"nested"
+    assert fs.cat_file("plain") == b"plain"
+    assert fs.cat_file(".hidden") == b"hidden"
+
+
+def test_create_rejects_alias_of_prefixed_existing_member():
+    data = BytesIO()
+    with zipfile.ZipFile(data, "w") as archive:
+        archive.writestr("./directory/./weights.bin", b"original")
+    data.seek(0)
+    fs = ZipFileSystem(data, mode="a")
+    try:
+        with pytest.raises(FileExistsError):
+            fs.pipe_file("directory/weights.bin", b"replacement", mode="create")
+    finally:
+        fs.close()
+    data.seek(0)
+    with zipfile.ZipFile(data) as archive:
+        assert archive.namelist() == ["./directory/./weights.bin"]
+        assert archive.read("./directory/./weights.bin") == b"original"

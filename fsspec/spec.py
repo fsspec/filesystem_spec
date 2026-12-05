@@ -43,10 +43,17 @@ if FORK_AVAILABLE:
     def _reset_instances_lock():
         for cls in _registered_classes:
             cls._instantiation_lock = threading.RLock()
+            cls._token_locks = {}
             cls._cache.clear()
             cls._pid = os.getpid()
 
     os.register_at_fork(after_in_child=_reset_instances_lock)
+
+
+class _TokenLock:
+    def __init__(self):
+        self.lock = threading.RLock()
+        self.error = None  # set if creating the instance failed
 
 
 class _Cached(type):
@@ -79,6 +86,8 @@ class _Cached(type):
             cls._cache = {}
         cls._pid = os.getpid()
         cls._instantiation_lock = threading.RLock()
+        # locks of the tokens whose instance is being created, see __call__
+        cls._token_locks = {}
 
         if FORK_AVAILABLE:
             _registered_classes.add(cls)
@@ -111,6 +120,7 @@ class _Cached(type):
             with cls._instantiation_lock:
                 if pid != cls._pid:
                     cls._cache.clear()
+                    cls._token_locks.clear()
                     cls._pid = pid
 
         if not skip and cls.cachable:
@@ -124,7 +134,39 @@ class _Cached(type):
                 inst = cls._check_instance_cache(token)
                 if inst is not None:
                     return inst
+                # Only one thread creates the instance for a given token, the others
+                # wait for it instead of creating (and discarding) their own, since
+                # creating an instance can be expensive (e.g. looking up credentials).
+                # Instances for different tokens are still created concurrently.
+                # This is under _instantiation_lock, so all threads get the same lock.
+                token_lock = cls._token_locks.setdefault(token, _TokenLock())
 
+            with token_lock.lock:
+                if token_lock.error is not None:
+                    # Fail like the thread we waited for instead of retrying: with
+                    # the same arguments it most likely fails the same way, and the
+                    # last waiter would fail only after all the others retried.
+                    raise token_lock.error
+                inst = cls._check_instance_cache(token)
+                if inst is not None:
+                    return inst
+                try:
+                    return cls.__create_instance(
+                        token, args, kwargs, strip_tokenize_options, cache=True
+                    )
+                except Exception as e:
+                    token_lock.error = e
+                    raise
+                finally:
+                    # removed even on failure, so that later calls try again
+                    with cls._instantiation_lock:
+                        cls._token_locks.pop(token, None)
+
+        return cls.__create_instance(
+            token, args, kwargs, strip_tokenize_options, cache=False
+        )
+
+    def __create_instance(cls, token, args, kwargs, strip_tokenize_options, cache):
         obj = super().__call__(*args, **kwargs, **strip_tokenize_options)
         # Setting _fs_token here causes some static linters to complain.
         obj._fs_token_ = token
@@ -135,7 +177,7 @@ class _Cached(type):
 
             mirror_sync_methods(obj)
 
-        if cls.cachable and not skip:
+        if cache:
             with cls._instantiation_lock:
                 # another thread may have created the instance while we were calling
                 # super().__call__(), so we check again.
@@ -527,6 +569,7 @@ class AbstractFileSystem(metaclass=_Cached):
                 maxdepth=maxdepth,
                 detail=detail,
                 topdown=topdown,
+                on_error=on_error,
                 **kwargs,
             )
 
@@ -977,7 +1020,18 @@ class AbstractFileSystem(metaclass=_Cached):
         dict of {path: contents} if there are multiple paths
         or the path has been otherwise expanded
         """
-        paths = self.expand_path(path, recursive=recursive, **kwargs)
+        # a recursive expansion lists the directories too, which have no contents
+        try:
+            paths = self.expand_path(
+                path, recursive=recursive, withdirs=not recursive, **kwargs
+            )
+        except FileNotFoundError:
+            if not recursive:
+                raise
+            # nothing was found: either the path holds no files, or it is not
+            # there at all, and only the second is an error
+            self.expand_path(path, recursive=True, **kwargs)
+            return {}
         if (
             len(paths) > 1
             or isinstance(path, list)
@@ -1060,6 +1114,7 @@ class AbstractFileSystem(metaclass=_Cached):
                 trailing_sep,
             )
 
+            rpath = stringify_path(rpath)
             source_is_str = isinstance(rpath, str)
             rpaths = self.expand_path(
                 rpath, recursive=recursive, maxdepth=maxdepth, **kwargs
@@ -1070,7 +1125,7 @@ class AbstractFileSystem(metaclass=_Cached):
                 if not rpaths:
                     return
 
-            if isinstance(lpath, str):
+            if isinstance(lpath, (str, os.PathLike)):
                 lpath = make_path_posix(lpath)
 
             source_is_file = len(rpaths) == 1
@@ -1152,6 +1207,7 @@ class AbstractFileSystem(metaclass=_Cached):
                 trailing_sep,
             )
 
+            lpath = stringify_path(lpath)
             source_is_str = isinstance(lpath, str)
             if source_is_str:
                 lpath = make_path_posix(lpath)
@@ -1229,6 +1285,7 @@ class AbstractFileSystem(metaclass=_Cached):
         else:
             from .implementations.local import trailing_sep
 
+            path1 = stringify_path(path1)
             source_is_str = isinstance(path1, str)
             paths1 = self.expand_path(
                 path1, recursive=recursive, maxdepth=maxdepth, **kwargs
@@ -1263,10 +1320,20 @@ class AbstractFileSystem(metaclass=_Cached):
                     raise
 
     def expand_path(
-        self, path, recursive=False, maxdepth=None, assume_literal=False, **kwargs
+        self,
+        path,
+        recursive=False,
+        maxdepth=None,
+        assume_literal=False,
+        withdirs=True,
+        **kwargs,
     ):
         """Turn one or more globs or directories into a list of all matching paths
         to files or directories.
+
+        With ``withdirs=False``, directories are left out of the result. The
+        listings that do the expansion already know which entries are directories,
+        so this costs nothing beyond what the expansion does anyway.
 
         kwargs are passed to ``glob`` or ``find``, which may in turn call ``ls``
         """
@@ -1275,14 +1342,25 @@ class AbstractFileSystem(metaclass=_Cached):
             raise ValueError("maxdepth must be at least 1")
 
         if isinstance(path, (str, os.PathLike)):
-            out = self.expand_path([path], recursive, maxdepth, **kwargs)
+            out = self.expand_path(
+                [path], recursive, maxdepth, withdirs=withdirs, **kwargs
+            )
         else:
             out = set()
             path = [self._strip_protocol(p) for p in path]
             for p in path:
                 if not assume_literal and has_magic(p):
-                    bit = set(self.glob(p, maxdepth=maxdepth, **kwargs))
-                    out |= bit
+                    if not withdirs:
+                        matches = self.glob(p, maxdepth=maxdepth, detail=True, **kwargs)
+                        bit = set(matches)
+                        out |= {
+                            m
+                            for m, info in matches.items()
+                            if info["type"] != "directory"
+                        }
+                    else:
+                        bit = set(self.glob(p, maxdepth=maxdepth, **kwargs))
+                        out |= bit
                     if recursive:
                         # glob call above expanded one depth so if maxdepth is defined
                         # then decrement it in expand_path call below. If it is zero
@@ -1295,6 +1373,7 @@ class AbstractFileSystem(metaclass=_Cached):
                                 recursive=recursive,
                                 maxdepth=maxdepth - 1 if maxdepth is not None else None,
                                 assume_literal=True,
+                                withdirs=withdirs,
                                 **kwargs,
                             )
                         )
@@ -1302,11 +1381,18 @@ class AbstractFileSystem(metaclass=_Cached):
                 elif recursive:
                     rec = set(
                         self.find(
-                            p, maxdepth=maxdepth, withdirs=True, detail=False, **kwargs
+                            p,
+                            maxdepth=maxdepth,
+                            withdirs=withdirs,
+                            detail=False,
+                            **kwargs,
                         )
                     )
                     out |= rec
-                if p not in out and (recursive is False or self.exists(p)):
+                if p not in out and (
+                    recursive is False
+                    or (self.exists(p) if withdirs else self.isfile(p))
+                ):
                     # should only check once, for the root
                     out.add(p)
         if not out:
@@ -1315,14 +1401,47 @@ class AbstractFileSystem(metaclass=_Cached):
 
     def mv(self, path1, path2, recursive=False, maxdepth=None, **kwargs):
         """Move file(s) from one location to another"""
-        if path1 == path2:
+        same = path1 == path2
+        if isinstance(path1, str) and isinstance(path2, str):
+            # Compare what the paths refer to, not how they are spelled: a copy
+            # onto the source followed by removing the source loses the data.
+            src = self._strip_protocol(path1).rstrip("/")
+            dst = self._strip_protocol(path2).rstrip("/")
+            if dst.startswith(src + "/"):
+                raise ValueError(f"Cannot move {path1!r} into itself, to {path2!r}")
+            same = src == dst
+        if same:
             logger.debug("%s mv: The paths are the same, so no files were moved.", self)
         else:
+            if isinstance(path1, list) and isinstance(path2, list):
+                # Omit no-op pairs from both the copy and the source cleanup.
+                moves = [
+                    (source, target)
+                    for source, target in zip(path1, path2, strict=True)
+                    if self._strip_protocol(source) != self._strip_protocol(target)
+                ]
+                if not moves:
+                    return
+                sources, targets = zip(*moves)
+                path1, path2 = list(sources), list(targets)
+            if recursive and maxdepth is not None:
+                # copy only reaches maxdepth, so only remove what it copied
+                paths = self.expand_path(path1, recursive=True, maxdepth=maxdepth)
+                dirs = [p for p in paths if self.isdir(p)]
+                files = [p for p in paths if p not in dirs]
             # explicitly raise exception to prevent data corruption
             self.copy(
                 path1, path2, recursive=recursive, maxdepth=maxdepth, on_error="raise"
             )
-            self.rm(path1, recursive=recursive)
+            if recursive and maxdepth is not None:
+                if files:
+                    self.rm(files)
+                # a directory still holding files deeper than maxdepth is kept
+                for p in reversed(dirs):
+                    if self.exists(p) and not self.ls(p, detail=False):
+                        self.rmdir(p)
+            else:
+                self.rm(path1, recursive=recursive)
 
     def rm_file(self, path):
         """Delete a file"""
@@ -1525,7 +1644,7 @@ class AbstractFileSystem(metaclass=_Cached):
             if length is None:
                 length = size
             if size is not None and offset + length > size:
-                length = size - offset
+                length = max(0, size - offset)
             return read_block(f, offset, length, delimiter)
 
     def to_json(self, *, include_password: bool = True) -> str:
@@ -1610,7 +1729,11 @@ class AbstractFileSystem(metaclass=_Cached):
         """
         from .json import FilesystemJSONEncoder
 
-        json_encoder = FilesystemJSONEncoder()
+        json_encoder = type(
+            "_FilesystemJSONEncoder",
+            (FilesystemJSONEncoder,),
+            {"include_password": include_password},
+        )()
 
         cls = type(self)
         proto = self.protocol
@@ -2027,6 +2150,16 @@ class AbstractBufferedFile(io.IOBase):
             self.location = None
 
     @property
+    def len(self):
+        """Total size in bytes, independent of the current file position.
+
+        Raises AttributeError when the backend has not provided a known size.
+        """
+        if self.size is None:
+            raise AttributeError("File size is unknown")
+        return self.size
+
+    @property
     def details(self):
         if self._details is None:
             self._details = self.fs.info(self.path)
@@ -2233,6 +2366,9 @@ class AbstractBufferedFile(io.IOBase):
         https://docs.python.org/3/library/io.html#io.RawIOBase.readinto
         """
         out = memoryview(b).cast("B")
+        if out.readonly:
+            self.read(0)
+            raise TypeError("readinto() argument must be read-write bytes-like object")
         data = self.read(out.nbytes)
         out[: len(data)] = data
         return len(data)
@@ -2252,17 +2388,22 @@ class AbstractBufferedFile(io.IOBase):
             mean a new read on every call.
         """
         out = []
+        tail = b""
+        overlap = max(len(char) - 1, 0)
         while True:
             start = self.tell()
             part = self.read(blocks or self.blocksize)
             if len(part) == 0:
                 break
-            found = part.find(char)
+            data = tail + part
+            found = data.find(char)
             if found > -1:
-                out.append(part[: found + len(char)])
-                self.seek(start + found + len(char))
+                consumed = found + len(char) - len(tail)
+                out.append(part[:consumed])
+                self.seek(start + consumed)
                 break
             out.append(part)
+            tail = data[-overlap:] if overlap else b""
         return b"".join(out)
 
     def readline(self):

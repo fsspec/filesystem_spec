@@ -1,9 +1,13 @@
+import base64
 import json
 import os
+import sys
+from io import BytesIO
 
 import pytest
 
 import fsspec
+import fsspec.implementations.reference
 from fsspec.implementations.local import LocalFileSystem
 from fsspec.implementations.reference import (
     LazyReferenceMapper,
@@ -170,6 +174,30 @@ def test_size_of_whole_file_reference(m):
     assert fs.du("") == 2 * len(data) + 4
 
 
+def test_size_of_inline_data_is_the_decoded_length():
+    # an inline reference is stored in an encoded form ("base64:" or text),
+    # so its size is the length cat() returns, not the length of the encoding
+    binary = b"\x00\xff not utf-8 decodable"
+    refs = {
+        "a": "base64:" + base64.b64encode(binary).decode(),
+        "b": b"base64:" + base64.b64encode(binary),
+        "c": binary,
+        "d": "héllo",
+    }
+    fs = fsspec.filesystem("reference", fo=refs)
+    assert fs.cat("a") == binary
+    assert fs.size("a") == len(binary)
+    assert fs.sizes(["a", "b", "c"]) == 3 * [len(binary)]
+    assert fs.size("d") == len("héllo".encode())
+    assert {e["name"]: e["size"] for e in fs.ls("", detail=True)} == {
+        "a": len(binary),
+        "b": len(binary),
+        "c": len(binary),
+        "d": len("héllo".encode()),
+    }
+    assert fs.du("") == 3 * len(binary) + len("héllo".encode())
+
+
 def test_mutable(server, m):
     refs = {
         "a": b"data",
@@ -227,6 +255,19 @@ def test_put_get_single(tmpdir):
     assert open(d2, "rb").read() == b"1"
     fs.pipe({"hi": b"data"})
     assert fs.cat("hi") == b"data"
+
+
+@pytest.mark.asyncio
+async def test_async_get_file_filelike(tmp_path):
+    fs = ReferenceFileSystem({"a": b"data"}, asynchronous=True)
+    with BytesIO() as destination:
+        await fs._get_file("a", destination)
+        assert not destination.closed
+        assert destination.getvalue() == b"data"
+
+    path = tmp_path / "downloaded"
+    await fs._get_file("a", str(path))
+    assert path.read_bytes() == b"data"
 
 
 def test_defaults(server):
@@ -452,6 +493,64 @@ def test_get_sync(tmpdir):
     assert (tmpdir / "c" / "d").read_binary() == b"123456"
 
 
+@pytest.mark.parametrize(
+    ("maxdepth", "expected"),
+    [
+        (1, {"shallow.txt": b"shallow"}),
+        (2, {"shallow.txt": b"shallow", "deep/file.txt": b"deep"}),
+        (
+            None,
+            {
+                "shallow.txt": b"shallow",
+                "deep/file.txt": b"deep",
+                "deep/nested/file.txt": b"nested",
+            },
+        ),
+    ],
+)
+def test_get_respects_maxdepth(tmp_path, maxdepth, expected):
+    refs = {
+        "dir/shallow.txt": b"shallow",
+        "dir/deep/file.txt": b"deep",
+        "dir/deep/nested/file.txt": b"nested",
+    }
+    fs = ReferenceFileSystem(fo=refs, skip_instance_cache=True)
+    dest = tmp_path / "dest"
+
+    fs.get("dir", str(dest), recursive=True, maxdepth=maxdepth)
+
+    actual = {
+        path.relative_to(dest).as_posix(): path.read_bytes()
+        for path in dest.rglob("*")
+        if path.is_file()
+    }
+    assert actual == expected
+
+
+def test_get_maxdepth_skips_deeper_remote_references(tmp_path):
+    refs = {
+        "dir/shallow.txt": b"shallow",
+        "dir/deep/file.txt": ("memory://maxdepth-regression-missing", 0, 4),
+    }
+    fs = ReferenceFileSystem(fo=refs, skip_instance_cache=True)
+    dest = tmp_path / "dest"
+
+    fs.get("dir", str(dest), recursive=True, maxdepth=1)
+
+    assert (dest / "shallow.txt").read_bytes() == b"shallow"
+    assert not (dest / "deep" / "file.txt").exists()
+
+
+@pytest.mark.parametrize("maxdepth", [0, -1])
+def test_get_rejects_invalid_maxdepth(tmp_path, maxdepth):
+    fs = ReferenceFileSystem(
+        fo={"dir/shallow.txt": b"shallow"}, skip_instance_cache=True
+    )
+
+    with pytest.raises(ValueError, match="maxdepth must be at least 1"):
+        fs.get("dir", str(tmp_path / "dest"), recursive=True, maxdepth=maxdepth)
+
+
 def test_get_does_not_write_above_destination(tmp_path):
     # Reference keys come from the spec, so a key holding ".." must not
     # place the copy above the destination the caller asked for.
@@ -488,6 +587,120 @@ def test_get_keeps_dotdot_inside_destination(tmp_path):
 
     assert (dest / "plain.txt").read_bytes() == b"ok"
     assert (dest / "a" / "inner.txt").read_bytes() == b"inner"
+
+
+def test_get_file_url_destination_containment(tmp_path, monkeypatch):
+    dest = tmp_path / "dest"
+    dest.mkdir()
+    outside = tmp_path / "outside.txt"
+    outside.write_bytes(b"original")
+
+    seen = []
+    orig_check_contained = fsspec.implementations.reference.check_contained
+
+    def recording_check_contained(root, paths):
+        seen.append((root, list(paths)))
+        return orig_check_contained(root, paths)
+
+    monkeypatch.setattr(
+        fsspec.implementations.reference, "check_contained", recording_check_contained
+    )
+
+    ok_fs = fsspec.filesystem(
+        "reference",
+        fo={"version": 1, "refs": {"dataset/normal.txt": b"ok"}},
+        skip_instance_cache=True,
+    )
+    ok_fs.get("dataset", f"file://{dest}/", recursive=True)
+    assert len(seen) == 1
+    root_arg, path_args = seen[0]
+    assert not root_arg.startswith("file://")
+    assert all(not p.startswith("file://") for p in path_args)
+    assert (dest / "normal.txt").read_bytes() == b"ok"
+
+    path_dest = tmp_path / "path_dest"
+    ok_fs.get("dataset", path_dest, recursive=True)
+    assert (path_dest / "normal.txt").read_bytes() == b"ok"
+
+    bad_dest = tmp_path / "bad_dest"
+    bad_dest.mkdir()
+    refs = {
+        "version": 1,
+        "refs": {
+            "dataset/../outside.txt": b"data",
+            "dataset/normal.txt": b"ok",
+        },
+    }
+    fs = fsspec.filesystem("reference", fo=refs, skip_instance_cache=True)
+    with pytest.raises(ValueError, match="outside the destination"):
+        fs.get("dataset", f"file://{bad_dest}/", recursive=True)
+
+    assert outside.read_bytes() == b"original"
+    assert not (bad_dest / "normal.txt").exists()
+
+
+def test_get_rejects_intermediate_escape_glob(tmp_path):
+    dest = tmp_path / "outer" / "dest"
+    dest.mkdir(parents=True)
+
+    refs = {
+        "version": 1,
+        "refs": {
+            "dataset/a/../../sibling/../dest/ok.txt": b"data",
+            "dataset/plain.txt": b"ok",
+        },
+    }
+    fs = fsspec.filesystem("reference", fo=refs, skip_instance_cache=True)
+    with pytest.raises(ValueError, match="outside the destination"):
+        fs.get("dataset/**/*.txt", f"file://{dest}/")
+
+    assert not (dest.parent / "sibling").exists()
+    assert not (dest / "plain.txt").exists()
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="Win32 collapses '..' before resolving links",
+)
+def test_get_file_url_resolves_symlinks_in_containment(tmp_path):
+    dest = tmp_path / "outer" / "dest"
+    deep = dest / "a" / "b" / "c"
+    deep.mkdir(parents=True)
+    link = deep / "link"
+    try:
+        link.symlink_to(dest, target_is_directory=True)
+    except (OSError, NotImplementedError) as exc:
+        pytest.skip(f"symlinks unavailable: {exc}")
+
+    refs = {
+        "version": 1,
+        "refs": {
+            "dataset/a/b/c/link/../../outside.txt": b"data",
+            "dataset/ok.txt": b"ok",
+        },
+    }
+    fs = fsspec.filesystem("reference", fo=refs, skip_instance_cache=True)
+    with pytest.raises(ValueError, match="outside the destination"):
+        fs.get("dataset", f"file://{dest}/", recursive=True)
+
+    assert not (tmp_path / "outside.txt").exists()
+    assert not (dest / "ok.txt").exists()
+
+    bouncing_refs = {
+        "version": 1,
+        "refs": {
+            "dataset/a/b/c/link/../sibling/../dest/ok.txt": b"data",
+            "dataset/ok.txt": b"ok",
+        },
+    }
+    bouncing_fs = fsspec.filesystem(
+        "reference", fo=bouncing_refs, skip_instance_cache=True
+    )
+    with pytest.raises(ValueError, match="outside the destination"):
+        bouncing_fs.get("dataset/**/*.txt", f"file://{dest}/")
+
+    assert not (dest.parent / "sibling").exists()
+    assert not (dest / "ok.txt").exists()
 
 
 def test_multi_fs_provided(m, tmpdir):
@@ -629,6 +842,41 @@ def test_cat_file_ranges(m):
     assert fs.cat_file("d", end=-100) == other[4:10][:-100]
 
 
+@pytest.mark.parametrize("offset", [None, 2])
+@pytest.mark.parametrize("asynchronous", [False, True])
+@pytest.mark.asyncio
+async def test_cat_file_forwards_options(m, mocker, offset, asynchronous):
+    content = b"0123456789"
+    m.pipe_file("target", content)
+    url = "memory://target"
+    reference = [url] if offset is None else [url, offset, 5]
+    fs = ReferenceFileSystem(
+        {"ref": reference}, fs=m, asynchronous=asynchronous, skip_instance_cache=True
+    )
+    method = "_cat_file" if asynchronous else "cat_file"
+    spy = mocker.spy(fs.fss["memory"], method)
+    options = {"headers": {"X-Test": "read-options"}}
+
+    if asynchronous:
+        result = await fs._cat_file("ref", start=1, end=3, **options)
+    else:
+        result = fs.cat_file("ref", start=1, end=3, **options)
+
+    start = (offset or 0) + 1
+    assert result == content[start : start + 2]
+    spy.assert_called_once_with(url, start=start, end=start + 2, **options)
+
+
+def test_cat_file_http_headers(server):
+    http = fsspec.filesystem("http", skip_instance_cache=True)
+    fs = ReferenceFileSystem({"ref": [server.realfile]}, fs=http)
+    try:
+        result = fs.cat_file("ref", headers={"give_path": "true"})
+        assert json.loads(result) == {"path": "/index/realfile"}
+    finally:
+        http.close_session(http.loop, http._session)
+
+
 @pytest.mark.asyncio
 async def test_async_cat_file_ranges():
     fsspec.get_filesystem_class("http").clear_instance_cache()
@@ -717,6 +965,36 @@ def test_cat_missing(m, fo):
 
     out = mapper.getitems(["c", "d"], on_error="omit")
     assert list(out) == ["c"]
+
+
+@pytest.mark.parametrize(
+    "reference", [["memory://missing"], ["memory://missing", 1, 3]]
+)
+@pytest.mark.parametrize("path", ["missing", ["missing"]])
+def test_cat_omit_unreachable(m, reference, path):
+    fs = fsspec.filesystem("reference", fo={"missing": reference})
+
+    assert fs.cat(path, on_error="omit") == {}
+
+
+def test_cat_omit_unreachable_mixed(m):
+    m.pipe("data", b"0123456789")
+    fs = fsspec.filesystem(
+        "reference",
+        fo={
+            "inline": b"inline data",
+            "whole": ["memory://data"],
+            "range": ["memory://data", 1, 3],
+            "missing_whole": ["memory://missing"],
+            "missing_range": ["memory://missing", 1, 3],
+        },
+    )
+
+    assert fs.cat([*fs.references, "unknown"], on_error="omit") == {
+        "inline": b"inline data",
+        "whole": b"0123456789",
+        "range": b"123",
+    }
 
 
 def test_df_single(m):

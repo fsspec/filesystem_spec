@@ -4,9 +4,300 @@ Changelog
 Dev
 ---
 
+Enhancements
+
+- Strip the protocol from ``LocalFileSystem`` paths without building every
+  prefix on each call, so ``ls`` and other local path operations are faster.
+
+- List TAR archive descendants from the existing directory cache without
+  rescanning the full archive for each directory.
+
+- Avoid traversing excluded deep ancestors in shallow memory filesystem searches.
+
+- Accept a ``callback=`` on the caching filesystems and pass it to the ``get``
+  operations that fill the cache on a miss, so ``filecache``/``simplecache``
+  opens can report download progress (#1623)
+
 Fixes
 
+- Honor encoding, error handling and newline options in cached batch text reads,
+  closing earlier readers if opening the batch fails.
+
+- Reject writes through read-only memory file handles (#2193).
+- Raise an error when WebHDFS refuses a delete instead of reporting success.
+- Keep failed whole-file cache refreshes eligible for retry instead of marking
+  stale contents as current.
+
+- Honor ``exist_ok=False`` in Arrow-backed ``makedirs`` operations (#2415).
+- Accept caller-owned file-like destinations in asynchronous reference downloads.
+- Persist cache entry removal so a partial refill after eviction does not reuse stale block metadata.
+- Raise ``IsADirectoryError`` when opening a GitHub directory.
+- Keep the mode of an existing local file when a transaction commit replaces it,
+  instead of resetting it to the umask default
+
+- Reject mixed source or destination backends in ``GenericFileSystem.copy``(#2302).
+- Allow listing cache items and values with bounded LRU caching (#2419).
+- Read committed FTP files at their original paths inside transactions (#2463).
+
+- Remove custom request headers on cross-origin HTTP redirects to avoid forwarding credentials to another host (#2206).
+
+- Do not send ``HTTPFileSystem`` ``client_kwargs`` basic auth to another origin
+  after a redirect.
+
+- Accept ``recursive`` and copy folders and lists of paths in ``SMBFileSystem.copy`` (#2557).
+  A single source path now follows the generic glob rules, so brackets in its
+  name form a pattern. To copy such a file by its literal name, pass both paths
+  as lists, e.g. ``fs.copy(["/share/a[1].txt"], ["/share/b.txt"])``.
+
+- Handle a single Path in the asynchronous methods like its string
+  form, as the synchronous methods do
+
+- Report the root of an archive without members as a directory in ``info``,
+  ``exists`` and ``isdir`` for the ZIP, TAR and libarchive filesystems, as for
+  an archive with members.
+
+- Raise ``IsADirectoryError`` when opening an explicit ZIP directory entry.
+
+- Escape reserved URL characters in Jupyter filesystem paths so filenames
+  containing ``#``, ``?`` or percent escapes are read and changed literally.
+
+- Delegate synchronous file opens in ``AsyncFileSystemWrapper`` to the wrapped
+  backend so writes are persisted (#2470).
+
+- Avoid empty backend range requests at EOF with the first-chunk cache.
+
+- Forward per-call reference ``cat_file`` options to the target filesystem.
+
+- Leave out passwords in nested options such as ``target_options`` when
+  serializing with ``include_password=False``.
+
+- Honor the per-file ``cache_type`` option when opening FTP files.
+
+- Close internally opened TAR archive files and compression wrappers on explicit
+  filesystem close, without closing caller-provided streams.
+
+- Raise ``FileNotFoundError`` when opening a dangling link in a TAR archive.
+
+- Verify the server certificate and host name for FTPFileSystem`` TLS
+
+- Close the owning OpenFile and use exception-safe cleanup in developer examples (#2338).
+
+- Allow the DBFS backend to load without an undeclared ``typing_extensions`` dependency.
+
+- Use the documentation extra when setting up a local documentation build.
+
+- Preserve DBFS status-check errors when creating directories with ``exist_ok=False``.
+
+- Point contributor setup instructions to the current CI environment files (#626).
+
+- Drop the ``autoopen`` and ``pos`` parameters from the ``OpenFile`` docstring;
+  ``OpenFile`` does not take them since #1029.
+
+- Recognize ASCII case and permitted spaces in data URL base64 markers.
+
+- Accept bare relative filenames in lists of local destinations for async ``get``.
+
+- Reject Git paths below files and preserve complete file names in Git metadata.
+
+- Avoid ``KeyError`` if files are deleted during memory filesystem listings.
+
+- Honor exclusive creation mode in DBFS file opens instead of overwriting an
+  existing file.
+
+- Honor ``create_parents=False`` in ``MemoryFileSystem.mkdir`` when the parent
+  directory does not exist.
+
+- Leave out the passwords of nested FSs when serializing with ``include_password=False``.
+
+- Raise an error when WebHDFS refuses a rename instead of reporting success (#2327).
+
+- Treat ``read(None)`` as a read to EOF in HTTP file implementations (#2345).
+
+- Close local transactional write handles before deleting their temporary files
+  during rollback, avoiding Windows sharing errors and leaked handles.
+
+- Omit unreachable references from ``ReferenceFileSystem.cat`` results when
+  ``on_error="omit"``.
+
+- Reject reads on closed asynchronous HTTP streams without reopening a request.
+
+- Preserve explicit directory permissions when SFTP ``mkdir`` creates parents.
+
+- Only send ``ia://`` credentials over https when the download URL is https.
+
+- Honor ``block_size=0`` for direct and transactional SFTP file opens.
+
+- Make FUSE CLI ``-f`` match its documented default (#1586).
+
+- Preserve source and destination URL text within relative names during ``generic.rsync``.
+
+- Accept equivalent binary update mode orderings in ``MemoryFileSystem.open``.
+
+- Request a protected data channel again when ``FTPFileSystem`` reconnects
+  with ``tls=True``
+
+- Decompress cache downloads made by ``cat`` so
+  subsequent cached reads use the same contents as ``open``.
+
+- Retain the selected local file when a ``filecache`` entry expires during open.
+
+- Fix the syntax and add a memory filesystem to the quick-start example (#2337).
+
+- Preserve directory pruning in ``DirFileSystem.walk(detail=True)``
+
+- Finalize zip-fs file contexts on explicit close (#2311).
+
+- Close sync HTTP download files on success or failure, without closing caller-owned streams.
+
+- Honor ``same_scheme=True`` when listing HTTP directories in both HTTP backends.
+
+- Expose known buffered-file sizes through a ``len`` property for multipart encoders.
+
+- Propagate backend removal errors from ``FSMap``
+
+- Check known_hosts in ``SFTPFileSystem`` (#2308; issue #2119)
+
+- Warn with the fingerprint when ``SFTPFileSystem`` accepts an unknown host
+  key, and add the key to ``known_hosts`` if it is given (#2308)
+
+- Require ``paramiko>=3.4`` for the ``sftp`` and ``ssh`` extras (#2308)
+- Handle explicit ``create`` and ``overwrite`` modes in ZIP ``pipe``
+
+- Bound block-cache fetch ranges by the file size, including background reads.
+
+- Drain pending adaptive prefetch tasks on close after the producer reaches EOF.
+
+- Exclude URL fragments when decoding data URLs.
+
+- Return empty results for HTTP reads ending at offset zero without sending an invalid range request.
+
+- Correct the configuration directory variable and explain JSON parsing of environment overrides (#2324)
+
+- Update contributor linting and formatting instructions for Ruff and pre-commit (#2325)
+
+- Accept string-valued path-like objects in ``DirFileSystem`` delegated operations.
+
+- Reject mixed source or destination backends in ``GenericFileSystem.copy`` (#2302).
+
+- Add ``cache_metadata_name=`` to the caching filesystems so the metadata file can
+  be given a name that a remote file stored with ``same_names=True`` cannot replace
+
+- Return the current position for accepted no-op seeks on HTTP streams (#2306)
+
+- Complete DBFS partial-delete retries without re-raising a recovered error.
+
+- Keep the HTTP link regex linear
+
+- Preserve single-source copy semantics for Paths in sync batch ops
+
+- Honor a single SMB session registration retry without dividing by zero.
+
+- Reject unsupported HTTP ``pipe_file`` modes defensively before writing,
+  since PUT behavior depends on the server (#2294).
+
+- Reject ``generic.rsync`` source names whose ".." segments would place
+  copies outside the destination
+
+- Avoid reference cycles when a synchronous call into an async filesystem
+  fails, so its frames and the data they hold are freed straight away instead
+  of waiting for the garbage collector (#2295)
+
+- Reject read-only buffers in buffered-file ``readinto()`` before consuming file data (#2260)
+
+- Honor ``maxdepth`` when copying recursively with ``ReferenceFileSystem.get``. (#2269)
+
+- Support ``length=None`` in ``utils.read_block`` without a delimiter (#2262)
+
+- Reject memory fs copies whose destination conflicts with an existing
+  file or directory (#2268)
+
+- Preserve ``None`` values when serializing filesystem arguments (#2264)
+
+- Correct file name padding for large integer maxima so lexical order matches numeric order (#2263)
+
+- Preserve caller-owned protocol options when merging per-call overrides (#2279)
+
+- Return an empty block instead of passing a negative read length in read_block (#2261)
+
+- Preserve per-call request options in HTTP directory listings (#2258)
+
+- Refetch memory-mapped cache blocks when a missing backing file is recreated (#2257)
+
+- Normalize single-dot and empty path components in libarchive member names and lookups.
+
+- Read the last libarchive member consistently when duplicate names include empty files.
+
+- Preserve caller-provided temporary directories during cross-filesystem copies.
+
+- Raise ``FileExistsError`` when ``MemoryFileSystem.makedirs`` targets an existing file, even with ``exist_ok=True`` (#2266).
+
+- Close memory-mapped cache resources when the owning buffered file is closed.
+
+- Use the correct POST method in the Pyodide HTTP session shim.
+
+- Decode URL-escaped base64 payloads in data URLs and distinguish the encoding flag from MIME metadata.
+
+- Read empty GitHub files without requiring the HTTP extra or a second download.
+
+- Accept PathLike local destinations in synchronous ``get`` (#896).
+
+- Reject seeks that change position on async streaming HTTP files.
+
+- Follow GitHub API pagination when listing tags, branches and repositories.
+
+- Strip SFTP and SSH URL prefixes before recursively creating directories.
+
+- Keep the leading delimiter in ``read_block(..., split_before=True)`` when reading to the end of the file with ``length=None``.
+
+- Return ``created`` as a timestamp in ``MemoryFileSystem.info``, as ``ls`` and ``find`` already do.
+
+- Strip the protocol from the path in ``LocalFileSystem.lexists``.
+
+- Preserve Windows drive letters when parsing Git filesystem URLs (#1125).
+
+- Return a list of paths when listing a single file with ``GithubFileSystem``.
+
+- Recognize multi-byte delimiters spanning read blocks in buffered-file ``readuntil()``.
+
+- Stop the fsspec IO loop and join its thread at interpreter exit, so a callback firing on it after ``Py_Finalize`` (e.g. a uvloop timer)
+  cannot crash the process (#2241).
+
+- Avoid deadlocks in ``sync()`` when the default IO thread has stopped (#1723).
+
+- Percent-encode GitHub branch and tag names in API URLs so refs containing ``#``, ``&`` or ``%`` select the intended revision.
+
+- Keep files deeper than ``maxdepth`` in a recursive ``LocalFileSystem.rm`` instead of deleting the whole tree.
+
+- Keep directories that still hold files deeper than ``maxdepth`` in a recursive ``MemoryFileSystem.rm`` instead of raising ``OSError``.
+
+- Read ini and json config files as UTF-8 instead of the locale encoding.
+
+- Infer Zstandard compression for ``.zstd`` as well as ``.zst`` (#1589).
+
+- Keep files deeper than ``maxdepth`` in the source of a recursive ``mv`` instead of deleting them uncopied.
+
+- Accept local filesystem URLs in ``get_file`` when copying to a file-like object.
+
+- Accept full FTP URLs in direct ``cat_file`` and ``get_file`` calls.
+
+- Strip the protocol from the path in ``LocalFileSystem.chmod``.
+
+- Forward the wrapped filesystem's ``local_file`` flag through ``DirFileSystem`` (#1110).
+
+- Report ``DirFileSystem.async_impl`` from the wrapped filesystem instance.
+
+- Request identity encoding for buffered HTTP range reads by default, while
+  preserving explicitly configured request and session encodings (#1748).
+
+- Avoid treating content-encoded transfer lengths as decoded file sizes in
+  the synchronous HTTP filesystem.
+
+- Resolve negative FTP read offsets relative to the end of the file.
+
 - Return an empty list from buffered-file ``readlines()`` at end of file
+
+- Preserve delimiter lookahead when reading lines from forward-only HTTP streams (#2349).
+
 - Normalize protocol prefixes and leading slashes before listing archive paths.
 
 - Update memory file modification times after writes and truncation.
@@ -15,9 +306,21 @@ Fixes
 
 - Keep failed memory-mapped cache reads retriable without discarding completed ranges.
 
+- Bound memory-mapped cache reads to EOF and avoid fetching an extra block at an
+  exclusive end boundary.
+
 - Percent-encode GitHub file paths in contents API URLs so files named with ``#``, ``?`` or ``%`` can be read and removed.
 
 - Make async loop lock initialization thread-safe (#1783)
+
+- Create parent directories before ``FSMap.setitems`` writes, matching ``__setitem__``
+  and allowing deferred local transaction writes to commit to missing parents (#1041).
+
+- Preserve preloaded file parts when opening another file with the same cache options.
+
+- Ignore the ``Content-Range`` total as the size in async HTTP ``info`` when the
+  response has a ``Content-Encoding``, as already done for ``Content-Length``.
+- Accept a list of paths in ``WebHDFS.rm``, as the base ``rm`` does.
 
 
 2026.9.0
@@ -28,6 +331,7 @@ Enhancements
 - ``ia://`` filesystem for files in Internet Archive items: an
   ``HTTPFileSystem`` reading from ``archive.org/download`` with credentials from
   ``ia configure``'s ``ia.ini``
+
 - Allow instance-local memory stores with ``global_store=False`` while
   preserving normal instance caching and the default shared store (#2137;
   issue #1904)
@@ -50,6 +354,13 @@ Enhancements
 
 - Allow ``simplecache`` files to be removed by age using their modification
   times (#2118)
+
+- HTTP: retry transient failures (408/425/429/5xx, dropped connections,
+  timeouts, truncated range bodies, a 416 inside the file) of ``cat_file``,
+  ``HTTPFile`` block reads and the size lookup behind ``open``, controlled
+  by the new ``retries``,
+  ``retry_wait``, ``retry_statuses`` and ``retry_exceptions`` options
+  (#2124)
 
 Fixes
 

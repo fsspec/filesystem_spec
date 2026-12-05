@@ -233,9 +233,12 @@ class TestAnyArchive:
             fs = fsspec.filesystem(scenario.protocol, fo=archive)
             assert fs.find("") == []
             assert fs.find("", withdirs=True) == []
-            with pytest.raises(FileNotFoundError):
-                fs.info("")
             assert fs.ls("") == []
+            # the root is a directory whether or not the archive has members
+            for root in ["", "/"]:
+                assert fs.info(root) == {"name": "", "type": "directory", "size": 0}
+                assert fs.isdir(root)
+                assert fs.exists(root)
 
     def test_glob(self, scenario: ArchiveTestScenario):
         with scenario.provider(archive_data) as archive:
@@ -293,6 +296,17 @@ class TestAnyArchive:
                 fs.ls("i-do-not-exist")
             with pytest.raises(FileNotFoundError):
                 fs.ls("deeply/i-do-not-exist")
+
+    def test_open_directory_or_missing(self, scenario: ArchiveTestScenario):
+        with scenario.provider(archive_data) as archive:
+            fs = fsspec.filesystem(scenario.protocol, fo=archive)
+            for path in ("deeply", "deeply/nested"):
+                with pytest.raises(IsADirectoryError):
+                    fs.open(path)
+            with pytest.raises(FileNotFoundError):
+                fs.open("i-do-not-exist")
+            with pytest.raises(FileNotFoundError):
+                fs.cat_file("deeply/i-do-not-exist")
 
     @pytest.mark.parametrize("detail", [False, True])
     @pytest.mark.parametrize("prefix", ["/", "protocol://", "protocol:///"])
