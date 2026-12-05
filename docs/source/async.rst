@@ -42,6 +42,33 @@ Example:
     fs = fsspec.filesystem("http")
     out = fs.cat([url1, url2, url3])  # fetches data concurrently
 
+Using process pools
+-------------------
+
+When using a process pool, create the filesystem inside the worker. An
+`HTTPFileSystem` instance inherited from a parent process cannot use the
+parent's I/O thread or client session. Choose a process start method that
+starts a fresh interpreter, such as ``spawn``, and pass URLs to the worker
+instead of passing it a filesystem instance. For example:
+
+.. code-block:: python
+
+    import multiprocessing
+    from concurrent.futures import ProcessPoolExecutor
+
+    import fsspec
+
+
+    def fetch(url):
+        fs = fsspec.filesystem("http")
+        return fs.cat(url)
+
+
+    if __name__ == "__main__":
+        urls = ["https://example.com/data"]
+        with ProcessPoolExecutor(mp_context=multiprocessing.get_context("spawn")) as pool:
+            data = list(pool.map(fetch, urls))
+
 Coroutine batching
 ------------------
 
