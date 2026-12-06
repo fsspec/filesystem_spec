@@ -58,6 +58,13 @@ def make_handler(state):
             url = urlparse(self.path)
             query = parse_qs(url.query)
             operation = query["op"][0]
+            if operation == "GETFILESTATUS":
+                path = url.path[len("/webhdfs/v1") :]
+                self._send(
+                    200,
+                    {"FileStatus": {"length": len(state.files[path]), "type": "FILE"}},
+                )
+                return
             if url.path.startswith("/webhdfs/v1"):
                 # Namenode: redirect the write, with its parameters, to the datanode.
                 port = self.server.server_address[1]
@@ -102,7 +109,7 @@ def make_handler(state):
                 state.leases[path] = state.lease_held_for
             self._send(200)
 
-        do_PUT = do_POST = _handle
+        do_GET = do_PUT = do_POST = _handle
 
     return Handler
 
@@ -216,3 +223,21 @@ def test_gives_up_after_the_retries(hdfs, delays, monkeypatch):
     assert "403" in str(error.value)
     assert hdfs.appends == 3  # the first attempt and two retries
     assert delays == [0.05, 0.1]
+
+
+def test_explicit_append_preserves_existing_content(hdfs, delays):
+    fs = webhdfs(hdfs)
+    path = "/lake/events.jsonl"
+    with fs.open(path, "wb") as stream:
+        stream.write(b"old\n")
+    with fs.open(path, "ab", block_size=4) as stream:
+        stream.write(b"one\n")
+        stream.write(b"two\n")
+    assert bytes(hdfs.files[path]) == b"old\none\ntwo\n"
+    assert hdfs.appends == 6
+    assert hdfs.rejections == 4
+    assert delays == [0.05, 0.1] * 2
+    with fs.open(path, "ab"):
+        pass
+    assert bytes(hdfs.files[path]) == b"old\none\ntwo\n"
+    assert hdfs.appends == 6
