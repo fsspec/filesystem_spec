@@ -18,6 +18,11 @@ from ..utils import infer_storage_options, tokenize
 logger = logging.getLogger("webhdfs")
 
 
+def _octal(mod):
+    """WebHDFS spells a permission as an octal string, e.g. "600"."""
+    return format(mod, "o") if isinstance(mod, int) else mod
+
+
 class WebHDFS(AbstractFileSystem):
     """
     Interface to HDFS over HTTP using the WebHDFS API. Supports also HttpFS gateways.
@@ -358,9 +363,7 @@ class WebHDFS(AbstractFileSystem):
             posix epresentation or permission, give as oct string, e.g, '777'
             or 0o777
         """
-        if isinstance(mod, int):
-            mod = format(mod, "o")
-        self._call("SETPERMISSION", method="put", path=path, permission=mod)
+        self._call("SETPERMISSION", method="put", path=path, permission=_octal(mod))
 
     def chown(self, path, owner=None, group=None):
         """Change owning user and/or group"""
@@ -449,14 +452,17 @@ class WebHDFile(AbstractBufferedFile):
 
     def __init__(self, fs, path, **kwargs):
         super().__init__(fs, path, **kwargs)
-        kwargs = kwargs.copy()
-        if kwargs.get("permissions", None) is None:
-            kwargs.pop("permissions", None)
-        if kwargs.get("replication", None) is None:
-            kwargs.pop("replication", None)
-        self.permissions = kwargs.pop("permissions", 511)
-        tempdir = kwargs.pop("tempdir")
-        if kwargs.pop("autocommit", False) is False:
+        # The upload call sends what is left here as its query string, so the
+        # arguments of this class have to come out of it: the name-node knows
+        # no "tempdir", and it spells the mode "permission", so leaving
+        # "permissions" in dropped it instead of applying it.
+        params = self.kwargs.copy()
+        if params.get("replication", None) is None:
+            params.pop("replication", None)
+        self.permissions = params.pop("permissions", None)
+        tempdir = params.pop("tempdir")
+        self.params = params
+        if kwargs.get("autocommit", False) is False:
             self.target = self.path
             self.path = os.path.join(tempdir, str(uuid.uuid4()))
 
@@ -479,12 +485,14 @@ class WebHDFile(AbstractBufferedFile):
 
     def _initiate_upload(self):
         """Create remote file/upload"""
-        kwargs = self.kwargs.copy()
+        kwargs = self.params.copy()
         if "a" in self.mode:
             op, method = "APPEND", "POST"
         else:
             op, method = "CREATE", "PUT"
             kwargs["overwrite"] = "true"
+            if self.permissions is not None:
+                kwargs["permission"] = _octal(self.permissions)
         out = self.fs._call(op, method, self.path, redirect=False, **kwargs)
         location = self.fs._apply_proxy(out.headers["Location"])
         if "w" in self.mode:
@@ -494,7 +502,9 @@ class WebHDFile(AbstractBufferedFile):
             )
             out2.raise_for_status()
             # after creating empty file, change location to append to
-            out2 = self.fs._call("APPEND", "POST", self.path, redirect=False, **kwargs)
+            out2 = self.fs._call(
+                "APPEND", "POST", self.path, redirect=False, **self.params
+            )
             self.location = self.fs._apply_proxy(out2.headers["Location"])
 
     def _fetch_range(self, start, end):

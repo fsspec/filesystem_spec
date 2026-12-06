@@ -25,6 +25,11 @@ Fixes
 
 - Reject writes through read-only memory file handles (#2193).
 - Raise an error when WebHDFS refuses a delete instead of reporting success.
+
+- Send the ``permissions`` given to a WebHDFS write as the ``permission``
+  parameter of the ``CREATE`` call, instead of leaving the new file at the
+  name-node default.
+
 - Keep failed whole-file cache refreshes eligible for retry instead of marking
   stale contents as current.
 
