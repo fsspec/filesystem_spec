@@ -642,7 +642,11 @@ def expand_paths_if_needed(paths, mode, num, fs, name_function):
         for curr_path in paths:
             if has_magic(curr_path):
                 # expand using glob
-                expanded_paths.extend(fs.glob(curr_path))
+                matches = fs.glob(curr_path)
+                if not matches and fs.exists(curr_path):
+                    # e.g., "file[1].csv" or "key?versionId=..." is a real path
+                    matches = [curr_path]
+                expanded_paths.extend(matches)
             else:
                 expanded_paths.append(curr_path)
 
