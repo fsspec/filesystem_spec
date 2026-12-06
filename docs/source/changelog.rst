@@ -20,6 +20,8 @@ Enhancements
 
 Fixes
 
+- Honor ``on_error`` when a memory filesystem search starts at a missing path.
+
 - Honor encoding, error handling and newline options in cached batch text reads,
   closing earlier readers if opening the batch fails.
 
