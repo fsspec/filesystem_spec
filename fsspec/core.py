@@ -604,7 +604,8 @@ def strip_protocol(urlpath):
 
 def expand_paths_if_needed(paths, mode, num, fs, name_function):
     """Expand paths if they have a ``*`` in them (write mode) or any of ``*?[]``
-    in them (read mode).
+    in them (read mode). In read mode, a list entry whose pattern matches
+    nothing is kept as written if that path exists.
 
     :param paths: list of paths
     mode: str

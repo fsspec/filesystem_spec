@@ -61,6 +61,7 @@ def test_expand_paths(path, name_function, num, out):
         [["apath1", "apath11"], "apath?", ["apath1"]],
         [["apath[1]"], "apath[1]", ["apath[1]"]],
         [["apath[1]", "apath1"], "apath[1]", ["apath1"]],
+        [["apath1"], "bpath[1]", []],
     ],
 )
 def test_expand_paths_if_needed_in_read_mode(create_files, path, out):
