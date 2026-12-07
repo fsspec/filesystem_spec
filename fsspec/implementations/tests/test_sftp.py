@@ -466,6 +466,36 @@ def test_open_buffer_size(fake_client, autocommit, block_size):
 
 
 @pytest.mark.parametrize(
+    ("original", "expected"),
+    [(b"old", b"oldnew"), (b"", b"new"), (None, b"new")],
+)
+def test_append_in_transaction_keeps_contents(
+    fake_client, tmp_path, original, expected
+):
+    class LocalSFTP:
+        def open(self, path, mode, bufsize=-1):
+            return open(tmp_path / path.lstrip("/"), mode)
+
+        def posix_rename(self, old, new):
+            os.replace(tmp_path / old.lstrip("/"), tmp_path / new.lstrip("/"))
+
+    (tmp_path / "tmp").mkdir()
+    target = tmp_path / "log.txt"
+    if original is not None:
+        target.write_bytes(original)
+    fs = fsspec.filesystem("sftp", host="host", skip_instance_cache=True)
+    fs.ftp = LocalSFTP()
+
+    with fs.transaction:
+        with fs.open("/log.txt", "ab") as f:
+            f.write(b"new")
+        assert target.exists() == (original is not None)
+
+    assert target.read_bytes() == expected
+    assert list((tmp_path / "tmp").iterdir()) == []
+
+
+@pytest.mark.parametrize(
     ("name", "cls"),
     [
         ("auto_add", paramiko.AutoAddPolicy),
