@@ -329,13 +329,13 @@ def test_mkdir(ftp_writable):
 
 
 @pytest.mark.parametrize("exist_ok", [False, True])
-def test_makedirs_existing_file(ftp_writable, exist_ok, method):
+def test_makedirs_existing_file(ftp_writable, exist_ok):
     host, port, user, pw = ftp_writable
     fs = FTPFileSystem(host, port, user, pw)
     fs.pipe("/afile", b"payload")
 
     with pytest.raises(FileExistsError):
-        getattr(fs, method)("/afile", exist_ok=exist_ok)
+        fs.makedirs("/afile", exist_ok=exist_ok)
 
     assert fs.cat_file("/afile") == b"payload"
     assert not fs.isdir("/afile")
