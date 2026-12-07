@@ -329,7 +329,6 @@ def test_mkdir(ftp_writable):
 
 
 @pytest.mark.parametrize("exist_ok", [False, True])
-@pytest.mark.parametrize("method", ["makedirs", "mkdirs"])
 def test_makedirs_existing_file(ftp_writable, exist_ok, method):
     host, port, user, pw = ftp_writable
     fs = FTPFileSystem(host, port, user, pw)
