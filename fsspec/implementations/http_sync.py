@@ -1,5 +1,6 @@
 """This file is largely copied from http.py"""
 
+import functools
 import io
 import logging
 import re
@@ -36,6 +37,53 @@ from ..caching import AllBytes
 ex = re.compile(r"""<(a|A)\s[^<>]*?(?<=\s)(href|HREF)=["'](?P<url>[^"']+)""")
 ex2 = re.compile(r"""(?P<url>http[s]?://[-a-zA-Z0-9@:%_+.~#?&/=]+)""")
 logger = logging.getLogger("fsspec.http")
+
+# same list as http.py, which cannot be imported here without aiohttp
+_REDIRECT_SAFE_HEADERS = {
+    "accept",
+    "accept-encoding",
+    "accept-language",
+    "cache-control",
+    "content-encoding",
+    "content-language",
+    "content-type",
+    "if-match",
+    "if-modified-since",
+    "if-none-match",
+    "if-range",
+    "if-unmodified-since",
+    "range",
+    "user-agent",
+    # requests decides these itself when it follows a redirect
+    "authorization",
+    "proxy-authorization",
+}
+_DEFAULT_PORTS = {"http": 80, "https": 443}
+
+
+def _origin(url):
+    parsed = urlparse(url)
+    return (
+        parsed.scheme,
+        parsed.hostname,
+        parsed.port or _DEFAULT_PORTS.get(parsed.scheme),
+    )
+
+
+@functools.cache
+def _session_class():
+    import requests
+
+    class Session(requests.Session):
+        def rebuild_auth(self, prepared_request, response):
+            """Do not forward custom request headers to a different origin."""
+            if _origin(response.request.url) != _origin(prepared_request.url):
+                for header in list(prepared_request.headers):
+                    if header.lower() not in _REDIRECT_SAFE_HEADERS:
+                        del prepared_request.headers[header]
+            super().rebuild_auth(prepared_request, response)
+
+    return Session
 
 
 class JsHttpException(urllib.error.HTTPError): ...
@@ -264,10 +312,8 @@ class HTTPFileSystem(AbstractFileSystem):
             self.session = RequestsSessionShim()
             self.js = True
         except Exception as e:
-            import requests
-
             logger.debug("Starting cpython session because of: %s", e)
-            self.session = requests.Session(**(client_kwargs or {}))
+            self.session = _session_class()(**(client_kwargs or {}))
             self.js = False
 
         request_options = copy(storage_options)
