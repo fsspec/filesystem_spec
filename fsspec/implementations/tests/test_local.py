@@ -190,6 +190,7 @@ def test_cat_ranges(tmpdir):
         out = fs.cat_ranges(paths, starts, ends)
 
     assert out == [fs.cat_file(p, s, e) for p, s, e in zip(paths, starts, ends)]
+    assert fs.cat_ranges(paths, starts, ends, max_gap=100) == out
     assert [c.args[0] for c in opened.call_args_list] == [fn1, fn2, fn1, fn2, fn1]
 
 
