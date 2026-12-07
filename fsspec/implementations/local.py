@@ -165,10 +165,6 @@ class LocalFileSystem(AbstractFileSystem):
     def cat_ranges(
         self, paths, starts, ends, max_gap=None, on_error="return", **kwargs
     ):
-        if type(self).cat_file is not AbstractFileSystem.cat_file:
-            return super().cat_ranges(
-                paths, starts, ends, max_gap=max_gap, on_error=on_error, **kwargs
-            )
         if max_gap is not None:
             raise NotImplementedError
         if not isinstance(paths, list):
