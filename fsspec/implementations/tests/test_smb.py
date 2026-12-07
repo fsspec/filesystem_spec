@@ -207,6 +207,71 @@ def test_parent_pathlike():
     assert fsmb._parent(PurePosixPath("/share/dir/file.txt")) == "/share/dir"
 
 
+@pytest.mark.parametrize(
+    "path, expected",
+    [
+        ("/share/d/", "/share/d"),
+        ("smb://example/share/d/", "/share/d"),
+        ("/share/d", "/share/d"),
+        ("/", "/"),
+        ("smb://example/", "/"),
+        ("", ""),
+        ("smb://example", ""),
+    ],
+)
+def test_strip_protocol_directory_separator(path, expected):
+    assert fsspec.get_filesystem_class("smb")._strip_protocol(path) == expected
+
+
+@pytest.fixture
+def smb_tree(tmp_path, monkeypatch):
+    (tmp_path / "share/d/sub").mkdir(parents=True)
+    (tmp_path / "share/d/a.csv").write_bytes(b"a")
+    (tmp_path / "share/d/sub/b.csv").write_bytes(b"b")
+
+    def local_path(path):
+        relative = path.removeprefix(r"\\example").replace("\\", "/").lstrip("/")
+        return tmp_path / relative
+
+    monkeypatch.setattr(
+        "smbclient.stat", lambda path, **kwargs: local_path(path).stat()
+    )
+    monkeypatch.setattr(
+        "smbclient.listdir", lambda path, **kwargs: os.listdir(local_path(path))
+    )
+    return fsspec.get_filesystem_class("smb")(
+        host="example", register_session_retries=-1
+    )
+
+
+@pytest.mark.parametrize(
+    "path", ["/share/d/sub", "/share/d/sub/", "/share/d/a.csv", "/share/d/sub/b.csv"]
+)
+def test_info_listing_names(smb_tree, path):
+    assert smb_tree.info(path)["name"] == path.rstrip("/")
+    names = smb_tree.ls("/share/d", detail=False)
+    assert sorted(item["name"] for item in smb_tree.ls("/share/d")) == sorted(names)
+
+
+@pytest.mark.parametrize("pattern", ["*", "*/", "**/*", "**/*.csv"])
+@pytest.mark.parametrize("detail", [False, True])
+def test_glob_includes_directories(smb_tree, m, pattern, detail):
+    m.makedirs("/share/d/sub")
+    m.pipe_file("/share/d/a.csv", b"a")
+    m.pipe_file("/share/d/sub/b.csv", b"b")
+    path = "/share/d/" + pattern
+    expected = m.glob(path, detail=detail)
+    result = smb_tree.glob(path, detail=detail)
+    assert sorted(result) == sorted(expected)
+    if detail:
+        assert {name: info["name"] for name, info in result.items()} == {
+            name: info["name"] for name, info in expected.items()
+        }
+        assert {name: info["type"] for name, info in result.items()} == {
+            name: info["type"] for name, info in expected.items()
+        }
+
+
 @pytest.fixture
 def session_registration(monkeypatch):
     register = Mock()

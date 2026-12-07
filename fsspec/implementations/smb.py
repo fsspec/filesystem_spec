@@ -218,7 +218,8 @@ class SMBFileSystem(AbstractFileSystem):
 
     @classmethod
     def _strip_protocol(cls, path):
-        return infer_storage_options(stringify_path(path))["path"]
+        path = infer_storage_options(stringify_path(path))["path"]
+        return path.rstrip("/") or path
 
     @staticmethod
     def _get_kwargs_from_urls(path):
@@ -255,7 +256,7 @@ class SMBFileSystem(AbstractFileSystem):
         else:
             stype = "file"
         res = {
-            "name": path + "/" if stype == "directory" else path,
+            "name": (path.rstrip("/") or "/") if stype == "directory" else path,
             "size": stats.st_size,
             "type": stype,
             "uid": stats.st_uid,
