@@ -212,7 +212,12 @@ class ArrowFSWrapper(AbstractFileSystem):
 
     @wrap_exceptions
     def rmdir(self, path):
+        from pyarrow.fs import FileSelector
+
         path = self._strip_protocol(path)
+        # pyarrow's delete_dir is recursive; rmdir must only remove empty dirs
+        if self.fs.get_file_info(FileSelector(path)):
+            raise OSError(errno.ENOTEMPTY, os.strerror(errno.ENOTEMPTY), path)
         self.fs.delete_dir(path)
 
     @wrap_exceptions
