@@ -495,6 +495,48 @@ def test_append_in_transaction_keeps_contents(
     assert list((tmp_path / "tmp").iterdir()) == []
 
 
+@pytest.mark.parametrize("failure", ["open", "copy"])
+def test_append_in_transaction_cleans_up_on_failure(fake_client, tmp_path, failure):
+    error = PermissionError("denied") if failure == "open" else OSError("lost")
+    handles = []
+
+    class FailingReader(io.BytesIO):
+        def read(self, *args):
+            if self.tell():
+                raise error
+            return super().read(2)
+
+    class LocalSFTP:
+        def open(self, path, mode, bufsize=-1):
+            if path == "/log.txt" and "r" in mode:
+                if failure == "open":
+                    raise error
+                f = FailingReader(b"original")
+            else:
+                f = open(tmp_path / path.lstrip("/"), mode)
+            handles.append(f)
+            return f
+
+        def remove(self, path):
+            (tmp_path / path.lstrip("/")).unlink()
+
+    (tmp_path / "tmp").mkdir()
+    target = tmp_path / "log.txt"
+    target.write_bytes(b"original")
+    fs = fsspec.filesystem("sftp", host="host", skip_instance_cache=True)
+    fs.ftp = LocalSFTP()
+
+    with pytest.raises(OSError) as excinfo:
+        with fs.transaction:
+            fs.open("/log.txt", "ab")
+
+    assert excinfo.value is error
+    assert target.read_bytes() == b"original"
+    assert handles
+    assert all(f.closed for f in handles)
+    assert list((tmp_path / "tmp").iterdir()) == []
+
+
 @pytest.mark.parametrize(
     ("name", "cls"),
     [

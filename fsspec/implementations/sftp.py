@@ -382,10 +382,19 @@ class SFTPFileSystem(AbstractFileSystem):
             if "a" in mode:
                 # the commit replaces the target: start from its contents
                 try:
-                    with self.ftp.open(path, "rb") as src:
-                        shutil.copyfileobj(src, f)
-                except FileNotFoundError:
-                    pass
+                    try:
+                        src = self.ftp.open(path, "rb")
+                    except FileNotFoundError:
+                        src = None
+                    if src is not None:
+                        with src:
+                            shutil.copyfileobj(src, f)
+                except BaseException:
+                    with contextlib.suppress(Exception):
+                        f.close()
+                    with contextlib.suppress(Exception):
+                        self.ftp.remove(path2)
+                    raise
             f.temppath = path2
             f.targetpath = path
             f.fs = self
