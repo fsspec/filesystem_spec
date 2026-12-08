@@ -104,6 +104,8 @@ Fixes
 
 - Accept bare relative filenames in lists of local destinations for async ``get``.
 
+- Show explicit filenames when downloading HTTP URLs with long query strings (#1504).
+
 - Reject Git paths below files and preserve complete file names in Git metadata.
 
 - Avoid ``KeyError`` if files are deleted during memory filesystem listings.
