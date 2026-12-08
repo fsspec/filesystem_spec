@@ -443,3 +443,57 @@ def test_ls_file_keeps_its_name(monkeypatch):
 
     assert fs.ls("/user/data.csv") == ["/user/data.csv"]
     assert fs.ls("/user/data.csv", detail=True)[0]["name"] == "/user/data.csv"
+
+
+def _fake_session(fs, monkeypatch):
+    """Record the query parameters of every WebHDFS call the file makes."""
+    sent = []
+
+    def request(method, url, params, **kwargs):
+        sent.append(dict(params))
+        response = requests.Response()
+        response.status_code = 307
+        response.headers["Location"] = "http://localhost:50075/webhdfs/v1/f?op=CREATE"
+        response._content = b"{}"
+        return response
+
+    def upload(url, **kwargs):
+        response = requests.Response()
+        response.status_code = 201
+        return response
+
+    monkeypatch.setattr(fs.session, "request", request)
+    monkeypatch.setattr(fs.session, "put", upload)
+    monkeypatch.setattr(fs.session, "post", upload)
+    return sent
+
+
+@pytest.mark.parametrize("mode", [0o600, "600"], ids=["int", "str"])
+def test_open_sends_octal_permission(monkeypatch, mode):
+    """A file opened with permissions= is created with them, not world readable."""
+    fs = WebHDFS("localhost", user="testuser", skip_instance_cache=True)
+    sent = _fake_session(fs, monkeypatch)
+
+    with fs.open("/user/testuser/secret", "wb", permissions=mode) as f:
+        f.write(b"secret")
+
+    create = sent[0]
+    assert create["op"] == "CREATE"
+    assert create["permission"] == "600"
+    # arguments of WebHDFile itself are not WebHDFS parameters
+    assert not {"permissions", "tempdir", "mode", "block_size"} & set(create)
+
+
+def test_open_without_permissions_leaves_them_to_hdfs(monkeypatch):
+    """No permissions= means no permission parameter, so the HDFS default applies."""
+    fs = WebHDFS("localhost", user="testuser", skip_instance_cache=True)
+    sent = _fake_session(fs, monkeypatch)
+
+    with fs.open("/user/testuser/data", "wb", replication=2) as f:
+        f.write(b"data")
+
+    create = sent[0]
+    assert create["op"] == "CREATE"
+    assert "permission" not in create
+    assert create["replication"] == 2
+    assert not {"permissions", "tempdir", "mode", "block_size"} & set(create)
