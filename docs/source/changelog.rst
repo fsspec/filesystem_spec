@@ -6,6 +6,8 @@ Dev
 
 Enhancements
 
+- Document how URL chaining passes protocol-specific options to each filesystem (#1192).
+
 - Strip the protocol from ``LocalFileSystem`` paths without building every
   prefix on each call, so ``ls`` and other local path operations are faster.
 
