@@ -91,6 +91,9 @@ Fixes
 
 - Point contributor setup instructions to the current CI environment files (#626).
 
+- Clarify which backends retain the URL scheme in the path returned by
+  ``url_to_fs`` and how to restore it when needed (#1722).
+
 - Drop the ``autoopen`` and ``pos`` parameters from the ``OpenFile`` docstring;
   ``OpenFile`` does not take them since #1029.
 
