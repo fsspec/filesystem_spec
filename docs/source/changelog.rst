@@ -20,6 +20,8 @@ Enhancements
 
 Fixes
 
+- Propagate original range fetch errors in ``CachingFileSystem`` (``blockcache``) and reject mismatched or exception results from ``MMapCache`` multi-fetchers.
+
 - Honor encoding, error handling and newline options in cached batch text reads,
   closing earlier readers if opening the batch fails.
 

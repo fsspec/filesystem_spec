@@ -617,6 +617,83 @@ def test_mmap_cache_retries_failed_ranges(use_multi_fetcher, failed_start, short
         cache.cache.close()
 
 
+@pytest.mark.parametrize("failed_idx", [0, 1])
+def test_mmap_cache_multi_fetcher_inline_exception(failed_idx):
+    data = b"abcdefghijkl"
+    err = OSError("temporary range failure")
+    failed = False
+
+    def multi_fetcher(ranges):
+        nonlocal failed
+        out = []
+        for idx, (start, end) in enumerate(ranges):
+            if len(ranges) == 2 and idx == failed_idx and not failed:
+                failed = True
+                out.append(err)
+            else:
+                out.append(data[start:end])
+        return out
+
+    cache = MMapCache(
+        4,
+        lambda start, end: data[start:end],
+        len(data),
+        multi_fetcher=multi_fetcher,
+    )
+    try:
+        # Cache middle block so the next fetch requests two ranges: (0, 4) and (8, 12).
+        assert cache._fetch(4, 7) == data[4:7]
+        with pytest.raises(OSError) as excinfo:
+            cache._fetch(0, 11)
+        assert excinfo.value is err
+        assert cache.blocks == ({1} if failed_idx == 0 else {0, 1})
+
+        assert cache._fetch(0, 11) == data[:11]
+        assert cache.blocks == {0, 1, 2}
+    finally:
+        cache.cache.close()
+
+
+@pytest.mark.parametrize("returned_count", [0, 1, 3])
+def test_mmap_cache_multi_fetcher_mismatched_length(returned_count):
+    data = b"abcdefghijkl"
+    failed = False
+
+    def multi_fetcher(ranges):
+        nonlocal failed
+        out = [data[start:end] for start, end in ranges]
+        if len(ranges) == 2 and not failed:
+            failed = True
+            if returned_count < len(out):
+                return out[:returned_count]
+            return out + [b"xxxx"]
+        return out
+
+    cache = MMapCache(
+        4,
+        lambda start, end: data[start:end],
+        len(data),
+        multi_fetcher=multi_fetcher,
+    )
+    try:
+        # Cache middle block so the next fetch requests two ranges: (0, 4) and (8, 12).
+        assert cache._fetch(4, 7) == data[4:7]
+        with pytest.raises(ValueError):
+            cache._fetch(0, 11)
+
+        if returned_count == 0:
+            assert cache.blocks == {1}
+        elif returned_count == 1:
+            assert cache.blocks == {0, 1}
+        else:
+            assert cache.blocks == {0, 1, 2}
+
+        assert cache._fetch(0, 11) == data[:11]
+        assert cache.blocks == {0, 1, 2}
+    finally:
+        cache.cache.close()
+
+
 @pytest.mark.parametrize(
     "size_requests",
     [[(0, 30), (0, 35), (51, 52)], [(0, 1), (1, 11), (1, 52)], [(0, 52), (11, 15)]],
