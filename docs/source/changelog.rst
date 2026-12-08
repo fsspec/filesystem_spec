@@ -162,6 +162,10 @@ Fixes
 
 - Propagate backend removal errors from ``FSMap``
 
+- Check ``FSMap`` write access with the probe write alone, so ``check=True``
+  accepts a new root on object stores, where it does not exist even after
+  ``create=True`` (#733).
+
 - Check known_hosts in ``SFTPFileSystem`` (#2308; issue #2119)
 
 - Warn with the fingerprint when ``SFTPFileSystem`` accepts an unknown host
