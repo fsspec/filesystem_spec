@@ -17,8 +17,9 @@ Enhancements
 
 - ``BlockCache`` fetches a run of blocks it does not hold in one request
   instead of one request per block, so a read spanning many blocks no longer
-  costs that many serialized round trips; on async filesystems the runs are
-  requested together through ``cat_ranges`` (#1960)
+  costs that many serialized round trips; on filesystems with their own
+  ``cat_ranges`` (all async ones) the runs are requested together through it
+  (#1960)
 
 Fixes
 

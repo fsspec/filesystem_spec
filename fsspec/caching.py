@@ -479,6 +479,10 @@ class BlockCache(BaseCache):
     maxblocks : int
         The maximum number of blocks to cache for. The maximum memory
         use for this cache is then ``blocksize * maxblocks``.
+    multi_fetcher : Callable, optional
+        Maps a list of ``(start, end)`` ranges to a list of bytes, as for
+        ``MMapCache``. When given, the runs of missing blocks needed by one read
+        are fetched together through it instead of one ``fetcher`` call per run.
     """
 
     name = "blockcache"
@@ -489,18 +493,14 @@ class BlockCache(BaseCache):
         fetcher: Fetcher,
         size: int,
         maxblocks: int = 32,
-        _cat_ranges: Callable | None = None,
-        _path: str | None = None,
+        multi_fetcher: MultiFetcher | None = None,
     ) -> None:
         if maxblocks < 1:
             raise ValueError("maxblocks must be at least 1")
-        if _cat_ranges is not None and _path is None:
-            raise ValueError("_path is required when _cat_ranges is provided")
         super().__init__(blocksize, fetcher, size)
         self.nblocks = math.ceil(size / blocksize)
         self.maxblocks = maxblocks
-        self._cat_ranges = _cat_ranges
-        self._path = _path
+        self.multi_fetcher = multi_fetcher
         self._fetch_block_cached = UpdatableLRU(self._fetch_block, maxblocks)
 
     def cache_info(self):
@@ -587,10 +587,11 @@ class BlockCache(BaseCache):
     def _fetch_blocks(self, first: int, last: int) -> list[bytes]:
         """Return blocks first to last, inclusive.
 
-        Cached blocks are read before misses are inserted, so an insertion cannot
-        evict a cached block that this read still needs. Missing block ranges are
-        sent to cat_ranges in batches no larger than the cache capacity when the
-        owning buffered file supplies the filesystem's range method.
+        Cached blocks are read before any miss is inserted, so an insertion
+        cannot evict a block this read still needs. Each run of consecutive
+        missing blocks, at most ``maxblocks`` long, is fetched as one range:
+        one ``fetcher`` call per run, or, with ``multi_fetcher``, one call per
+        batch of runs holding at most ``maxblocks`` blocks.
         """
         if last >= self.nblocks:
             raise ValueError(
@@ -598,82 +599,59 @@ class BlockCache(BaseCache):
                 f"the number of blocks ({self.nblocks})"
             )
 
-        if self._cat_ranges is None:
-            out: list[bytes | None] = []
-            runs = []
-            block_number = first
-            while block_number <= last:
-                if self._fetch_block_cached.is_key_cached(block_number):
-                    out.append(self._fetch_block_cached(block_number))
-                    block_number += 1
-                    continue
+        blocks: dict[int, bytes] = {}
+        runs = []
+        number = first
+        while number <= last:
+            if self._fetch_block_cached.is_key_cached(number):
+                blocks[number] = self._fetch_block_cached(number)
+                number += 1
+                continue
+            run_end = number
+            while (
+                run_end < last
+                and run_end - number + 1 < self.maxblocks
+                and not self._fetch_block_cached.is_key_cached(run_end + 1)
+            ):
+                run_end += 1
+            runs.append((number, run_end))
+            number = run_end + 1
 
-                run_end = block_number
-                while (
-                    run_end < last
-                    and run_end - block_number + 1 < self.maxblocks
-                    and not self._fetch_block_cached.is_key_cached(run_end + 1)
-                ):
-                    run_end += 1
-                runs.append((block_number, run_end))
-                out.extend([None] * (run_end - block_number + 1))
-                block_number = run_end + 1
+        batches: list[list[tuple[int, int]]] = []
+        held = 0
+        for run in runs:
+            count = run[1] - run[0] + 1
+            if batches and self.multi_fetcher and held + count <= self.maxblocks:
+                batches[-1].append(run)
+                held += count
+            else:
+                batches.append([run])
+                held = count
 
-            fetched = {}
-            for start_block, end_block in runs:
-                start = start_block * self.blocksize
-                end = min((end_block + 1) * self.blocksize, self.size)
-                logger.info("BlockCache fetching blocks %d-%d", start_block, end_block)
+        for batch in batches:
+            ranges = [
+                (start * self.blocksize, min((end + 1) * self.blocksize, self.size))
+                for start, end in batch
+            ]
+            for (first_block, last_block), (start, end) in zip(batch, ranges):
+                logger.info("BlockCache fetching blocks %d-%d", first_block, last_block)
                 self.total_requested_bytes += end - start
-                self.miss_count += end_block - start_block + 1
-                data = self.fetcher(start, end)
-                for offset, number in enumerate(range(start_block, end_block + 1)):
+                self.miss_count += last_block - first_block + 1
+            if self.multi_fetcher:
+                payloads = self.multi_fetcher(ranges)
+            else:
+                payloads = [self.fetcher(*ranges[0])]
+            for (first_block, last_block), data in zip(batch, payloads):
+                for offset, block_number in enumerate(
+                    range(first_block, last_block + 1)
+                ):
                     block = data[
                         offset * self.blocksize : (offset + 1) * self.blocksize
                     ]
-                    self._fetch_block_cached.add_key(block, number)
-                    fetched[number] = block
+                    self._fetch_block_cached.add_key(block, block_number)
+                    blocks[block_number] = block
 
-            return [
-                fetched[first + i] if block is None else block
-                for i, block in enumerate(out)
-            ]
-
-        out: list[bytes | None] = [None] * (last - first + 1)
-        missing = []
-        for index, block_number in enumerate(range(first, last + 1)):
-            if self._fetch_block_cached.is_key_cached(block_number):
-                out[index] = self._fetch_block_cached(block_number)
-            else:
-                missing.append((index, block_number))
-
-        for offset in range(0, len(missing), self.maxblocks):
-            batch = missing[offset : offset + self.maxblocks]
-            ranges = [
-                (
-                    number * self.blocksize,
-                    min((number + 1) * self.blocksize, self.size),
-                )
-                for _, number in batch
-            ]
-            for (_, number), (start, end) in zip(batch, ranges):
-                logger.info("BlockCache fetching block %d", number)
-                self.total_requested_bytes += end - start
-                self.miss_count += 1
-
-            assert self._path is not None
-            payloads = self._cat_ranges(
-                [self._path] * len(ranges),
-                [start for start, _ in ranges],
-                [end for _, end in ranges],
-                on_error="raise",
-            )
-
-            for (index, number), block in zip(batch, payloads):
-                self._fetch_block_cached.add_key(block, number)
-                out[index] = block
-
-        return out  # type: ignore[return-value]
+        return [blocks[number] for number in range(first, last + 1)]
 
 
 class BytesCache(BaseCache):
