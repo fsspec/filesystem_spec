@@ -40,6 +40,9 @@ Fixes
 - Read committed FTP files at their original paths inside transactions (#2463).
 - Raise ``FileExistsError`` when ``FTPFileSystem.makedirs`` targets an existing file, even with ``exist_ok=True``.
 
+- Preserve existing FTP file contents in append mode, and reject unsupported
+  transactional append before modifying the target.
+
 - Remove custom request headers on cross-origin HTTP redirects to avoid forwarding credentials to another host (#2206).
 
 - Do not send ``HTTPFileSystem`` ``client_kwargs`` basic auth to another origin
