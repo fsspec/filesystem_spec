@@ -16,7 +16,7 @@ from fsspec.caching import (
 )
 from fsspec.implementations.cached import WholeFileCacheFileSystem
 from fsspec.implementations.memory import MemoryFileSystem
-from fsspec.spec import AbstractBufferedFile
+from fsspec.spec import AbstractBufferedFile, AbstractFileSystem
 
 
 def test_cache_getitem(Cache_imp):
@@ -100,7 +100,11 @@ def test_block_cache_final_range(cache_cls, size):
     cache = cache_cls(4, fetch, len(data))
     try:
         assert cache._fetch(0, None) == data
-        expected = [(start, min(start + 4, size)) for start in range(0, size, 4)]
+        if cache_cls is BlockCache:
+            # a run of missing blocks is fetched in one request
+            expected = [(0, size)]
+        else:
+            expected = [(start, min(start + 4, size)) for start in range(0, size, 4)]
         assert requests == expected
         assert cache.total_requested_bytes == size
         assert cache._fetch(size - 1, size) == data[-1:]
@@ -856,6 +860,198 @@ def test_adaptive_cache_fallback_without_loop():
 
     assert cache._fetch(0, 10) == data[0:10]
     assert cache._fetch(10, 17) == data[10:17]
+
+
+def _counting_fetcher(calls):
+    def fetcher(start, end):
+        calls.append((start, end))
+        return string.ascii_letters.encode()[start:end]
+
+    return fetcher
+
+
+def test_block_cache_coalesces_contiguous_misses():
+    calls = []
+    cache = BlockCache(
+        4, _counting_fetcher(calls), len(string.ascii_letters), maxblocks=32
+    )
+
+    # A synchronous fetcher receives one range for eight blocks.
+    assert cache._fetch(0, 32) == string.ascii_letters[:32].encode()
+    assert calls == [(0, 32)]
+    assert cache.cache_info().misses == 8
+    assert cache.miss_count == 8
+    assert cache.total_requested_bytes == 32
+
+
+def test_block_cache_only_fetches_the_blocks_it_is_missing():
+    calls = []
+    cache = BlockCache(
+        4, _counting_fetcher(calls), len(string.ascii_letters), maxblocks=32
+    )
+    cache._fetch(8, 12)  # block 2
+    cache._fetch(20, 24)  # block 5
+    calls.clear()
+
+    # blocks 0-6, with 2 and 5 already held: only the gaps are fetched
+    assert cache._fetch(0, 28) == string.ascii_letters[:28].encode()
+    assert calls == [(0, 8), (12, 20), (24, 28)]
+
+
+def _counting_multi_fetcher(calls):
+    def multi_fetcher(ranges):
+        calls.append(list(ranges))
+        return [string.ascii_letters.encode()[start:end] for start, end in ranges]
+
+    return multi_fetcher
+
+
+@pytest.mark.parametrize("batched", [False, True])
+def test_block_cache_run_is_capped_at_maxblocks(batched):
+    calls, multi_calls = [], []
+    cache = BlockCache(
+        4,
+        _counting_fetcher(calls),
+        len(string.ascii_letters),
+        maxblocks=2,
+        multi_fetcher=_counting_multi_fetcher(multi_calls) if batched else None,
+    )
+
+    # A run, and a multi_fetcher batch, never spans more blocks than the cache holds.
+    assert cache._fetch(0, 24) == string.ascii_letters[:24].encode()
+    if batched:
+        assert multi_calls == [[(0, 8)], [(8, 16)], [(16, 24)]]
+        assert calls == []
+    else:
+        assert calls == [(0, 8), (8, 16), (16, 24)]
+    assert cache.cache_info().misses == 6
+    assert cache.miss_count == 6
+
+
+def test_block_cache_run_stops_at_the_end_of_the_file():
+    calls = []
+    size = len(string.ascii_letters)
+    cache = BlockCache(4, _counting_fetcher(calls), size, maxblocks=32)
+
+    assert cache._fetch(0, size + 100) == string.ascii_letters.encode()
+    assert calls == [(0, size)]
+
+
+def test_block_cache_sends_runs_of_missing_blocks_to_multi_fetcher():
+    calls, multi_calls = [], []
+    data = string.ascii_letters.encode()
+    cache = BlockCache(
+        4,
+        _counting_fetcher(calls),
+        len(data),
+        multi_fetcher=_counting_multi_fetcher(multi_calls),
+    )
+    cache._fetch(8, 12)  # block 2, read on its own
+    cache._fetch(20, 24)  # block 5
+
+    # blocks 0-6, with 2 and 5 already held: the three gaps go out in one call
+    assert cache._fetch(0, 28) == data[:28]
+    assert multi_calls == [[(0, 8), (12, 20), (24, 28)]]
+    assert calls == [(8, 12), (20, 24)]  # only the single-block reads above
+    assert cache.miss_count == 7
+    assert cache.total_requested_bytes == 28
+
+
+class _RecordingFile(AbstractBufferedFile):
+    def __init__(self, *args, **kwargs):
+        self.fetches = []
+        super().__init__(*args, **kwargs)
+
+    def _fetch_range(self, start, end):
+        self.fetches.append((start, end))
+        return string.ascii_letters.encode()[start:end]
+
+
+def test_buffered_file_blockcache_on_async_fs_uses_cat_ranges():
+    from fsspec.asyn import AsyncFileSystem
+
+    data = string.ascii_letters.encode()
+    cat_file_calls = []
+
+    class RangeAsyncFS(AsyncFileSystem):
+        async def _cat_file(self, path, start=None, end=None, **kwargs):
+            assert path == "path"
+            cat_file_calls.append((start, end))
+            return data[start:end]
+
+    fs = RangeAsyncFS(skip_instance_cache=True)
+    f = _RecordingFile(
+        fs, "path", cache_type="blockcache", block_size=4, size=len(data)
+    )
+    f.cache._fetch(8, 12)  # block 2, a single block read through _fetch_range
+    assert f.fetches == [(8, 12)]
+
+    # blocks 0-4 with 2 held: two runs, sent together through fs.cat_ranges
+    assert f.read(20) == data[:20]
+    assert sorted(cat_file_calls) == [(0, 8), (12, 20)]
+    assert f.fetches == [(8, 12)]
+
+
+def test_buffered_file_blockcache_on_sync_fs_with_default_cat_ranges():
+    data = string.ascii_letters.encode()
+
+    class SyncFS(AbstractFileSystem):
+        def cat_file(self, *args, **kwargs):
+            raise AssertionError("the default cat_ranges should not be used")
+
+    fs = SyncFS(skip_instance_cache=True)
+    f = _RecordingFile(
+        fs, "path", cache_type="blockcache", block_size=4, size=len(data)
+    )
+    assert f.cache.multi_fetcher is None
+
+    # one _fetch_range call on the open file for the whole run of blocks
+    assert f.read(16) == data[:16]
+    assert f.fetches == [(0, 16)]
+
+
+def test_buffered_file_blockcache_on_sync_fs_with_own_cat_ranges():
+    data = string.ascii_letters.encode()
+    cat_ranges_calls = []
+
+    class SyncFS(AbstractFileSystem):
+        def cat_ranges(self, paths, starts, ends, on_error="return", **kwargs):
+            assert paths == ["path"] * len(starts)
+            assert on_error == "raise"
+            cat_ranges_calls.append(list(zip(starts, ends)))
+            return [data[s:e] for s, e in zip(starts, ends)]
+
+    fs = SyncFS(skip_instance_cache=True)
+    f = _RecordingFile(
+        fs, "path", cache_type="blockcache", block_size=4, size=len(data)
+    )
+    assert f.read(16) == data[:16]
+    assert cat_ranges_calls == [[(0, 16)]]
+    assert f.fetches == []
+
+
+def test_buffered_file_blockcache_keeps_caller_multi_fetcher():
+    data = string.ascii_letters.encode()
+    multi_calls = []
+
+    class SyncFS(AbstractFileSystem):
+        def cat_ranges(self, *args, **kwargs):
+            raise AssertionError("the caller's multi_fetcher should be used")
+
+    fs = SyncFS(skip_instance_cache=True)
+    multi_fetcher = _counting_multi_fetcher(multi_calls)
+    f = _RecordingFile(
+        fs,
+        "path",
+        cache_type="blockcache",
+        block_size=4,
+        size=len(data),
+        cache_options={"multi_fetcher": multi_fetcher},
+    )
+    assert f.cache.multi_fetcher is multi_fetcher
+    assert f.read(16) == data[:16]
+    assert multi_calls == [[(0, 16)]]
+    assert f.fetches == []
 
 
 @pytest.mark.parametrize("size", [0, 3, 8])

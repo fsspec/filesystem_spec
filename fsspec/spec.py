@@ -2107,6 +2107,29 @@ class AbstractBufferedFile(io.IOBase):
                 self.size = size
             else:
                 self.size = self.details["size"]
+            cat_ranges = getattr(self.fs, "cat_ranges", None)
+            if (
+                cache_type == "blockcache"
+                and "multi_fetcher" not in cache_options
+                and cat_ranges is not None
+                and getattr(cat_ranges, "__func__", None)
+                is not AbstractFileSystem.cat_ranges
+            ):
+                # The filesystem has its own cat_ranges (every async one does), so
+                # let BlockCache send its runs of missing blocks through it. The
+                # default cat_ranges calls cat_file per range, which reopens the
+                # file each time, so _fetch_range on this file is cheaper there.
+                path = self.path
+
+                def multi_fetcher(ranges):
+                    return cat_ranges(
+                        [path] * len(ranges),
+                        [start for start, _ in ranges],
+                        [end for _, end in ranges],
+                        on_error="raise",
+                    )
+
+                cache_options = {**cache_options, "multi_fetcher": multi_fetcher}
             self.cache = caches[cache_type](
                 self.blocksize, self._fetch_range, self.size, **cache_options
             )
