@@ -93,6 +93,8 @@ Fixes
 
 - Use the documentation extra when setting up a local documentation build.
 
+- Document worker-local HTTP filesystems and the spawn start method for process pools (#1298).
+
 - Preserve DBFS status-check errors when creating directories with ``exist_ok=False``.
 
 - Point contributor setup instructions to the current CI environment files (#626).
