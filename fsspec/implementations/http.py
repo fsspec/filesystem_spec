@@ -652,6 +652,8 @@ class HTTPFileSystem(AsyncFileSystem):
         corresponding file will not work).
         """
         info = {}
+        kw = self.kwargs.copy()
+        kw.update(kwargs)
         session = await self.set_session()
         kw = self.kwargs.copy()
         kw.update(kwargs)
