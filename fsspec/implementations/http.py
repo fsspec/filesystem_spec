@@ -991,6 +991,14 @@ class HTTPFile(AbstractBufferedFile):
 
     _fetch_range = sync_wrapper(async_fetch_range)
 
+    async def async_fetch_ranges(self, ranges):
+        """Download several blocks of data concurrently"""
+        return await asyncio.gather(
+            *[self.async_fetch_range(start, end) for start, end in ranges]
+        )
+
+    _fetch_ranges = sync_wrapper(async_fetch_ranges)
+
 
 magic_check = re.compile("([*[])")
 

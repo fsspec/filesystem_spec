@@ -967,67 +967,65 @@ class _RecordingFile(AbstractBufferedFile):
         return string.ascii_letters.encode()[start:end]
 
 
-def test_buffered_file_blockcache_on_async_fs_uses_cat_ranges():
+@pytest.mark.parametrize("fs_kind", ["sync", "sync_own_cat_ranges", "async"])
+def test_buffered_file_blockcache_reads_through_the_file(fs_kind):
+    # _fetch_range may send more than the path (an object version, headers
+    # given to open), so the filesystem's cat_ranges must not stand in for it
     from fsspec.asyn import AsyncFileSystem
 
-    data = string.ascii_letters.encode()
-    cat_file_calls = []
-
-    class RangeAsyncFS(AsyncFileSystem):
-        async def _cat_file(self, path, start=None, end=None, **kwargs):
-            assert path == "path"
-            cat_file_calls.append((start, end))
-            return data[start:end]
-
-    fs = RangeAsyncFS(skip_instance_cache=True)
-    f = _RecordingFile(
-        fs, "path", cache_type="blockcache", block_size=4, size=len(data)
-    )
-    f.cache._fetch(8, 12)  # block 2, a single block read through _fetch_range
-    assert f.fetches == [(8, 12)]
-
-    # blocks 0-4 with 2 held: two runs, sent together through fs.cat_ranges
-    assert f.read(20) == data[:20]
-    assert sorted(cat_file_calls) == [(0, 8), (12, 20)]
-    assert f.fetches == [(8, 12)]
-
-
-def test_buffered_file_blockcache_on_sync_fs_with_default_cat_ranges():
     data = string.ascii_letters.encode()
 
     class SyncFS(AbstractFileSystem):
         def cat_file(self, *args, **kwargs):
-            raise AssertionError("the default cat_ranges should not be used")
+            raise AssertionError("the filesystem should not be read directly")
 
-    fs = SyncFS(skip_instance_cache=True)
+    class OwnCatRangesFS(SyncFS):
+        def cat_ranges(self, *args, **kwargs):
+            raise AssertionError("the filesystem should not be read directly")
+
+    class RangeAsyncFS(AsyncFileSystem):
+        async def _cat_file(self, *args, **kwargs):
+            raise AssertionError("the filesystem should not be read directly")
+
+    fs_class = {
+        "sync": SyncFS,
+        "sync_own_cat_ranges": OwnCatRangesFS,
+        "async": RangeAsyncFS,
+    }[fs_kind]
+    fs = fs_class(skip_instance_cache=True)
     f = _RecordingFile(
         fs, "path", cache_type="blockcache", block_size=4, size=len(data)
     )
     assert f.cache.multi_fetcher is None
+    f.cache._fetch(8, 12)  # block 2
 
-    # one _fetch_range call on the open file for the whole run of blocks
-    assert f.read(16) == data[:16]
-    assert f.fetches == [(0, 16)]
+    # blocks 0-4 with 2 held: one _fetch_range call on the open file per run
+    assert f.read(20) == data[:20]
+    assert f.fetches == [(8, 12), (0, 8), (12, 20)]
 
 
-def test_buffered_file_blockcache_on_sync_fs_with_own_cat_ranges():
+def test_buffered_file_blockcache_uses_the_file_fetch_ranges():
     data = string.ascii_letters.encode()
-    cat_ranges_calls = []
+    ranges_calls = []
+
+    class RangesFile(_RecordingFile):
+        def _fetch_ranges(self, ranges):
+            ranges_calls.append(list(ranges))
+            return [data[s:e] for s, e in ranges]
 
     class SyncFS(AbstractFileSystem):
-        def cat_ranges(self, paths, starts, ends, on_error="return", **kwargs):
-            assert paths == ["path"] * len(starts)
-            assert on_error == "raise"
-            cat_ranges_calls.append(list(zip(starts, ends)))
-            return [data[s:e] for s, e in zip(starts, ends)]
+        def cat_ranges(self, *args, **kwargs):
+            raise AssertionError("the file's _fetch_ranges should be used")
 
     fs = SyncFS(skip_instance_cache=True)
-    f = _RecordingFile(
-        fs, "path", cache_type="blockcache", block_size=4, size=len(data)
-    )
-    assert f.read(16) == data[:16]
-    assert cat_ranges_calls == [[(0, 16)]]
-    assert f.fetches == []
+    f = RangesFile(fs, "path", cache_type="blockcache", block_size=4, size=len(data))
+    f.cache._fetch(8, 12)  # block 2, a single block read through _fetch_range
+    assert f.fetches == [(8, 12)]
+
+    # blocks 0-4 with 2 held: two runs, sent together through _fetch_ranges
+    assert f.read(20) == data[:20]
+    assert ranges_calls == [[(0, 8), (12, 20)]]
+    assert f.fetches == [(8, 12)]
 
 
 def test_buffered_file_blockcache_keeps_caller_multi_fetcher():
