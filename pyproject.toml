@@ -115,6 +115,7 @@ test_full = [
 test_downstream = [
     "adlfs>=2026.8.0",
     "dask[dataframe,test]",
+    "docker",
     "gcsfs",
     "google-adk[fsspec]>=2.15.0",
     "moto[server]>4,<5",
