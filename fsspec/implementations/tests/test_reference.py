@@ -284,6 +284,20 @@ def test_defaults(server):
     assert fs.cat("b") == data[:5]
 
 
+def test_infer_protocol_skips_null_reference():
+    pd = pytest.importorskip("pandas")
+    refs = {
+        "missing": [pd.NA, 0, 0],
+        "target": ["memory://target", 0, 1],
+    }
+
+    fs = ReferenceFileSystem(refs)
+    assert "memory" in fs.fss
+
+    fs = ReferenceFileSystem({"missing": [pd.NA, 0, 0]})
+    assert None in fs.fss
+
+
 jdata = """{
     "metadata": {
         ".zattrs": {
