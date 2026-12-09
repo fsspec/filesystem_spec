@@ -109,8 +109,8 @@ class CachingFileSystem(ChainedFileSystem):
 
     - the block-size must be the same for each access of a given file, unless
       all blocks of the file have already been read
-    - caching can only be applied to file-systems which produce files
-      derived from fsspec.spec.AbstractBufferedFile.
+    - caching requires a filesystem whose file objects support an attached
+      cache, such as LocalFileSystem or one using AbstractBufferedFile.
     """
 
     protocol: ClassVar[str | tuple[str, ...]] = ("blockcache", "cached")
@@ -506,7 +506,6 @@ class CachingFileSystem(ChainedFileSystem):
         except NameError:
             logger.debug("Cache save failed due to interpreter shutdown")
         close()
-        f.closed = True
 
     def ls(self, path, detail=True, **kwargs):
         return self.fs.ls(path, detail, **kwargs)

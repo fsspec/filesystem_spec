@@ -1,6 +1,7 @@
 import datetime
 import io
 import logging
+import operator
 import os
 import os.path as osp
 import shutil
@@ -259,7 +260,7 @@ class LocalFileSystem(AbstractFileSystem):
         path = self._strip_protocol(path)
         if self.auto_mkdir and ("w" in mode or "x" in mode or "a" in mode):
             self.makedirs(self._parent(path), exist_ok=True)
-        return LocalFileOpener(path, mode, fs=self, **kwargs)
+        return LocalFileOpener(path, mode, fs=self, block_size=block_size, **kwargs)
 
     def touch(self, path, truncate=True, **kwargs):
         path = self._strip_protocol(path)
@@ -428,7 +429,8 @@ def get_umask(mask: int = 0o666) -> int:
 
 class LocalFileOpener(io.IOBase):
     def __init__(
-        self, path, mode, autocommit=True, fs=None, compression=None, **kwargs
+        self, path, mode, autocommit=True, fs=None, compression=None,
+        block_size=None, **kwargs
     ):
         logger.debug("open file: %s", path)
         self.path = path
@@ -437,7 +439,7 @@ class LocalFileOpener(io.IOBase):
         self.f = None
         self.autocommit = autocommit
         self.compression = get_compression(path, compression)
-        self.blocksize = io.DEFAULT_BUFFER_SIZE
+        self.blocksize = block_size or io.DEFAULT_BUFFER_SIZE
         self._open()
 
     def _open(self):
@@ -533,7 +535,49 @@ class LocalFileOpener(io.IOBase):
         return "r" not in self.mode
 
     def read(self, *args, **kwargs):
-        return self.f.read(*args, **kwargs)
+        cache = self.__dict__.get("cache")
+        if cache is None:
+            return self.f.read(*args, **kwargs)
+        return self._read_cached(cache, *args, **kwargs)
+
+    def _read_cached(self, cache, size=-1, /):
+        size = -1 if size is None else operator.index(size)
+        start = self.f.tell()
+        if start >= self.size or size == 0:
+            return b""
+        end = self.size if size < 0 else min(self.size, start + size)
+        data = cache._fetch(start, end)
+        self.f.seek(start + len(data))
+        return data
+
+    def readinto(self, buffer):
+        if self.__dict__.get("cache") is None:
+            return self.f.readinto(buffer)
+        with memoryview(buffer).cast("B") as view:
+            if view.readonly:
+                raise TypeError("readinto() requires a writable buffer")
+            data = self.read(len(view))
+            view[:len(data)] = data
+            return len(data)
+
+    def read1(self, size=-1, /):
+        if self.__dict__.get("cache") is None:
+            return self.f.read1(size)
+        return self.read(size if size >= 0 else self.blocksize)
+
+    def readinto1(self, buffer, /):
+        if self.__dict__.get("cache") is None:
+            return self.f.readinto1(buffer)
+        return self.readinto(buffer)
+
+    def peek(self, size=0, /):
+        if self.__dict__.get("cache") is None:
+            return self.f.peek(size)
+        start = self.tell()
+        try:
+            return self.read(self.blocksize - start % self.blocksize)
+        finally:
+            self.seek(start)
 
     def write(self, *args, **kwargs):
         return self.f.write(*args, **kwargs)
@@ -548,10 +592,14 @@ class LocalFileOpener(io.IOBase):
         return self.f.seekable(*args, **kwargs)
 
     def readline(self, *args, **kwargs):
-        return self.f.readline(*args, **kwargs)
+        if self.__dict__.get("cache") is None:
+            return self.f.readline(*args, **kwargs)
+        return super().readline(*args, **kwargs)
 
     def readlines(self, *args, **kwargs):
-        return self.f.readlines(*args, **kwargs)
+        if self.__dict__.get("cache") is None:
+            return self.f.readlines(*args, **kwargs)
+        return super().readlines(*args, **kwargs)
 
     def close(self):
         return self.f.close()
@@ -570,7 +618,9 @@ class LocalFileOpener(io.IOBase):
         self.f.flush()
 
     def __iter__(self):
-        return self.f.__iter__()
+        if self.__dict__.get("cache") is None:
+            return self.f.__iter__()
+        return super().__iter__()
 
     def __getattr__(self, item):
         return getattr(self.f, item)
@@ -581,4 +631,4 @@ class LocalFileOpener(io.IOBase):
 
     def __exit__(self, exc_type, exc_value, traceback):
         self._incontext = False
-        self.f.__exit__(exc_type, exc_value, traceback)
+        self.close()
