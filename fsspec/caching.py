@@ -212,16 +212,19 @@ class MMapCache(BaseCache):
 
         if self.multi_fetcher:
             logger.debug(f"MMap get blocks {ranges}")
-            for idx, r in enumerate(self.multi_fetcher(ranges)):
-                sstart, send = ranges[idx]
+            for (sstart, send), _blocks, r in zip(
+                ranges, block_groups, self.multi_fetcher(ranges), strict=True
+            ):
+                if isinstance(r, BaseException):
+                    raise r
                 logger.debug(f"MMap copy block ({sstart}-{send}")
                 self.cache[sstart:send] = r
-                self.blocks.update(block_groups[idx])
+                self.blocks.update(_blocks)
         else:
-            for idx, (sstart, send) in enumerate(ranges):
+            for (sstart, send), _blocks in zip(ranges, block_groups):
                 logger.debug(f"MMap get block ({sstart}-{send}")
                 self.cache[sstart:send] = self.fetcher(sstart, send)
-                self.blocks.update(block_groups[idx])
+                self.blocks.update(_blocks)
 
         return self.cache[start:end]
 
