@@ -26,6 +26,9 @@ Enhancements
 
 Fixes
 
+- Return full paths from FTP ``ls(detail=False)``, matching detailed listings
+  so the returned paths can be passed directly to other filesystem operations.
+
 - Honor encoding, error handling and newline options in cached batch text reads,
   closing earlier readers if opening the batch fails.
 

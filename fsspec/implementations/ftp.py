@@ -209,7 +209,7 @@ class FTPFileSystem(AbstractFileSystem):
                     raise FileNotFoundError(path) from exc
         files = self.dircache.get(path, out)
         if not detail:
-            return sorted([fn for fn, details in files])
+            return sorted(details["name"] for fn, details in files)
         return [details for fn, details in files]
 
     def info(self, path, **kwargs):

@@ -65,7 +65,7 @@ def test_tls_v12(ftp_tlsv12, tls, exp_cls):
     host, port = ftp_tlsv12
     fs = FTPFileSystem(host, port, tls=tls, ssl_context=trust_test_cert())
     assert isinstance(fs.ftp, exp_cls)
-    assert fs.ls("/", detail=False) == sorted(os.listdir(here))
+    assert fs.ls("/", detail=False) == sorted(f"/{name}" for name in os.listdir(here))
     out = fs.cat(f"/{os.path.basename(__file__)}")
     assert out == open(__file__, "rb").read()
 
@@ -104,7 +104,7 @@ def test_tls_warns_on_untrusted_certificate(ftp):
     # release this still connects, but warns that it will be refused
     with pytest.warns(FutureWarning, match="could not be verified"):
         fs = FTPFileSystem(host, port, "user", "pass", tls=True)
-    assert fs.ls("/", detail=False) == sorted(os.listdir(here))
+    assert fs.ls("/", detail=False) == sorted(f"/{name}" for name in os.listdir(here))
 
 
 def test_tls_trusted_certificate_does_not_warn(ftp, recwarn):
@@ -127,7 +127,7 @@ def test_basic(ftp, tls, username, password):
     fs = FTPFileSystem(
         host, port, username, password, tls=tls, ssl_context=trust_test_cert()
     )
-    assert fs.ls("/", detail=False) == sorted(os.listdir(here))
+    assert fs.ls("/", detail=False) == sorted(f"/{name}" for name in os.listdir(here))
     out = fs.cat(f"/{os.path.basename(__file__)}")
     assert out == open(__file__, "rb").read()
 
@@ -155,6 +155,42 @@ def test_ls_root_dircache(ftp):
     assert files == files2
 
     fs.ftp = ftp_tmp
+
+
+@pytest.mark.parametrize(
+    "path", ["/", "/exports", "exports/", "ftp://localhost/exports"]
+)
+@pytest.mark.parametrize("use_mlsd", [True, False])
+def test_ls_names_are_reusable_paths(ftp_writable, monkeypatch, path, use_mlsd):
+    host, port, user, pw = ftp_writable
+    fs = FTPFileSystem(host, port, user, pw)
+    parent = fs._strip_protocol(path).rstrip("/")
+    fs.makedirs(f"{parent}/child")
+    fs.pipe(f"{parent}/z last.txt", b"last")
+    fs.pipe(f"{parent}/a-first.txt", b"first")
+
+    if not use_mlsd:
+
+        def unsupported(*args, **kwargs):
+            raise ftplib.error_perm("500 MLSD is not supported")
+
+        monkeypatch.setattr(fs.ftp, "mlsd", unsupported)
+
+    names = fs.ls(path, detail=False)
+    details = fs.ls(path, detail=True)
+    assert names == sorted(entry["name"] for entry in details)
+    assert f"{parent}/child" in names
+    for name, content in [("a-first.txt", b"first"), ("z last.txt", b"last")]:
+        full_path = f"{parent}/{name}"
+        assert full_path in names
+        assert fs.cat_file(full_path) == content
+
+    def unexpected_listing(*args, **kwargs):
+        raise AssertionError("The directory listing should be cached")
+
+    monkeypatch.setattr(fs.ftp, "mlsd", unexpected_listing)
+    monkeypatch.setattr(fs.ftp, "dir", unexpected_listing)
+    assert fs.ls(path, detail=False) == names
 
 
 @pytest.mark.parametrize("cache_type", ["bytes", "mmap"])
@@ -237,12 +273,12 @@ def test_transaction_with_cache(ftp_writable, tmpdir):
     fs = FTPFileSystem(host, port, user, pw)
     fs.mkdir("/tmp")
     fs.mkdir("/tmp/dir")
-    assert "dir" in fs.ls("/tmp", detail=False)
+    assert "/tmp/dir" in fs.ls("/tmp", detail=False)
 
     with fs.transaction:
         fs.rmdir("/tmp/dir")
 
-    assert "dir" not in fs.ls("/tmp", detail=False)
+    assert "/tmp/dir" not in fs.ls("/tmp", detail=False)
     assert not fs.exists("/tmp/dir")
 
 
