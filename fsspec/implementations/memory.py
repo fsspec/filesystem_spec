@@ -431,10 +431,6 @@ class MemoryFileSystem(AbstractFileSystem):
         return path in self.store
 
     def rm(self, path, recursive=False, maxdepth=None):
-        if isinstance(path, str):
-            path = self._strip_protocol(path)
-        else:
-            path = [self._strip_protocol(p) for p in path]
         paths = self.expand_path(path, recursive=recursive, maxdepth=maxdepth)
         # A non-recursive expand keeps a literal path whether or not it exists,
         # so record what exists before anything is deleted.
