@@ -278,7 +278,11 @@ class GithubFileSystem(AbstractFileSystem):
 
     def rm(self, path, recursive=False, maxdepth=None, message=None):
         path = self.expand_path(path, recursive=recursive, maxdepth=maxdepth)
-        for p in reversed(path):
+        # GitHub has no directory objects: a directory disappears with its last
+        # file, and the contents API cannot delete one. Pick the files before
+        # deleting anything, because each deletion clears the listings cache.
+        files = [p for p in path if not self.isdir(p)]
+        for p in reversed(files):
             self.rm_file(p, message=message)
 
     def rm_file(self, path, message=None, **kwargs):
