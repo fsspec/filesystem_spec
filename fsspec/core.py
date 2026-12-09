@@ -421,7 +421,11 @@ def url_to_fs(url, **kwargs):
         The new filesystem discovered from ``url`` and created with
         ``**kwargs``.
     urlpath : str
-        The file-systems-specific URL for ``url``.
+        The path to pass to the returned filesystem's methods. Its format
+        depends on the filesystem. For example, HTTP filesystems retain the
+        full URL, while the memory filesystem returns a path without
+        ``memory://``. To add a missing protocol prefix, use
+        ``filesystem.unstrip_protocol(urlpath)``.
     """
     url = stringify_path(url)
     # non-FS arguments that appear in fsspec.open()
