@@ -1,8 +1,10 @@
 import pickle
 import time
+from types import SimpleNamespace
 
 import pytest
 
+import fsspec.dircache
 from fsspec.dircache import DirCache
 
 
@@ -130,3 +132,30 @@ def test_dircache_views_after_reads(max_paths, listings_expiry_time, view):
 
     assert list(getattr(dc, view)()) == expected
     assert list(dc) == keys
+
+
+@pytest.mark.parametrize("operation", ["get", "contains", "iter"])
+def test_dircache_expiry_ignores_wall_clock_changes(monkeypatch, operation):
+    clock = SimpleNamespace(wall=1000, elapsed=100)
+    monkeypatch.setattr(
+        fsspec.dircache,
+        "time",
+        SimpleNamespace(time=lambda: clock.wall, monotonic=lambda: clock.elapsed),
+    )
+    cache = DirCache(listings_expiry_time=10)
+    cache["entry"] = 1
+
+    def has_entry():
+        if operation == "get":
+            return cache.get("entry") == 1
+        if operation == "contains":
+            return "entry" in cache
+        return "entry" in list(cache)
+
+    clock.wall += 500
+    clock.elapsed += 3
+    assert has_entry()
+
+    clock.wall -= 1000
+    clock.elapsed += 8
+    assert not has_entry()
