@@ -466,6 +466,78 @@ def test_open_buffer_size(fake_client, autocommit, block_size):
 
 
 @pytest.mark.parametrize(
+    ("original", "expected"),
+    [(b"old", b"oldnew"), (b"", b"new"), (None, b"new")],
+)
+def test_append_in_transaction_keeps_contents(
+    fake_client, tmp_path, original, expected
+):
+    class LocalSFTP:
+        def open(self, path, mode, bufsize=-1):
+            return open(tmp_path / path.lstrip("/"), mode)
+
+        def posix_rename(self, old, new):
+            os.replace(tmp_path / old.lstrip("/"), tmp_path / new.lstrip("/"))
+
+    (tmp_path / "tmp").mkdir()
+    target = tmp_path / "log.txt"
+    if original is not None:
+        target.write_bytes(original)
+    fs = fsspec.filesystem("sftp", host="host", skip_instance_cache=True)
+    fs.ftp = LocalSFTP()
+
+    with fs.transaction:
+        with fs.open("/log.txt", "ab") as f:
+            f.write(b"new")
+        assert target.exists() == (original is not None)
+
+    assert target.read_bytes() == expected
+    assert list((tmp_path / "tmp").iterdir()) == []
+
+
+@pytest.mark.parametrize("failure", ["open", "copy"])
+def test_append_in_transaction_cleans_up_on_failure(fake_client, tmp_path, failure):
+    error = PermissionError("denied") if failure == "open" else OSError("lost")
+    handles = []
+
+    class FailingReader(io.BytesIO):
+        def read(self, *args):
+            if self.tell():
+                raise error
+            return super().read(2)
+
+    class LocalSFTP:
+        def open(self, path, mode, bufsize=-1):
+            if path == "/log.txt" and "r" in mode:
+                if failure == "open":
+                    raise error
+                f = FailingReader(b"original")
+            else:
+                f = open(tmp_path / path.lstrip("/"), mode)
+            handles.append(f)
+            return f
+
+        def remove(self, path):
+            (tmp_path / path.lstrip("/")).unlink()
+
+    (tmp_path / "tmp").mkdir()
+    target = tmp_path / "log.txt"
+    target.write_bytes(b"original")
+    fs = fsspec.filesystem("sftp", host="host", skip_instance_cache=True)
+    fs.ftp = LocalSFTP()
+
+    with pytest.raises(OSError) as excinfo:
+        with fs.transaction:
+            fs.open("/log.txt", "ab")
+
+    assert excinfo.value is error
+    assert target.read_bytes() == b"original"
+    assert handles
+    assert all(f.closed for f in handles)
+    assert list((tmp_path / "tmp").iterdir()) == []
+
+
+@pytest.mark.parametrize(
     ("name", "cls"),
     [
         ("auto_add", paramiko.AutoAddPolicy),

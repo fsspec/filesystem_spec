@@ -26,6 +26,9 @@ Enhancements
 
 Fixes
 
+- Keep the existing contents when appending to an SFTP file inside a transaction,
+  instead of replacing the file on commit (#2583).
+
 - Honor encoding, error handling and newline options in cached batch text reads,
   closing earlier readers if opening the batch fails.
 

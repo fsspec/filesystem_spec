@@ -3,6 +3,7 @@ import datetime
 import locale
 import logging
 import os
+import shutil
 import types
 import uuid
 from stat import S_ISDIR, S_ISLNK
@@ -378,6 +379,22 @@ class SFTPFileSystem(AbstractFileSystem):
             f = self.ftp.open(
                 path2, mode, bufsize=block_size if block_size is not None else -1
             )
+            if "a" in mode:
+                # the commit replaces the target: start from its contents
+                try:
+                    try:
+                        src = self.ftp.open(path, "rb")
+                    except FileNotFoundError:
+                        src = None
+                    if src is not None:
+                        with src:
+                            shutil.copyfileobj(src, f)
+                except BaseException:
+                    with contextlib.suppress(Exception):
+                        f.close()
+                    with contextlib.suppress(Exception):
+                        self.ftp.remove(path2)
+                    raise
             f.temppath = path2
             f.targetpath = path
             f.fs = self
