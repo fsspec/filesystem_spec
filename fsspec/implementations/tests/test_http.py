@@ -1482,3 +1482,14 @@ async def test_async_stream_read_after_close(
     finally:
         await stream.close()
         await fs._session.close()
+
+
+@pytest.mark.parametrize("size_policy", ["head", "get"])
+def test_file_size(server, size_policy):
+    from fsspec.implementations.http import file_size
+
+    headers = {"head_ok": "true", "give_length": "true"}
+    url = server.realfile
+    assert file_size(url, headers=headers) == len(data)
+    assert file_size(url, None, size_policy, headers=headers) == len(data)
+    assert file_size(url, size_policy=size_policy, headers=headers) == len(data)
