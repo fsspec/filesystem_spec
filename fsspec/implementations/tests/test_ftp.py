@@ -359,6 +359,29 @@ def test_rm_get_recursive(ftp_writable, tmpdir):
     assert not fs.exists("/tmp/topdir")
 
 
+@pytest.mark.parametrize(
+    "maxdepth, remaining",
+    [
+        (1, {"/tmp/topdir", "/tmp/topdir/underdir", "/tmp/topdir/underdir/afile"}),
+        (2, set()),
+        (None, set()),
+    ],
+)
+def test_rm_recursive_maxdepth(ftp_writable, maxdepth, remaining):
+    host, port, user, pw = ftp_writable
+    fs = FTPFileSystem(host, port, user, pw)
+    fs.mkdir("/tmp/topdir")
+    fs.mkdir("/tmp/topdir/underdir")
+    fs.touch("/tmp/topdir/afile")
+    fs.touch("/tmp/topdir/underdir/afile")
+
+    fs.rm("/tmp/topdir", recursive=True, maxdepth=maxdepth)
+
+    fs.invalidate_cache()
+    left = set(fs.find("/tmp", withdirs=True)) - {"/tmp"}
+    assert left == remaining
+
+
 class _FakeDirFTP:
     """Minimal stand-in for ftplib.FTP whose .dir(path, callback) replays
     a canned `ls -l` style listing — enough to exercise the _mlsd2 parser

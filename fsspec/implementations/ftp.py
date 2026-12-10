@@ -300,7 +300,8 @@ class FTPFileSystem(AbstractFileSystem):
         for p in reversed(paths):
             if self.isfile(p):
                 self.rm_file(p)
-            else:
+            elif maxdepth is None or not self.ls(p):
+                # with maxdepth, a directory still holding deeper files is kept
                 self.rmdir(p)
 
     def mkdir(self, path: str, create_parents: bool = True, **kwargs: Any) -> None:
