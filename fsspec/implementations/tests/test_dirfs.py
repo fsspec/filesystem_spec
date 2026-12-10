@@ -205,6 +205,21 @@ async def test_join_rejects_escape_async_wrapped_local(tmp_path):
         await dirfs._cat_file("../secret")
 
 
+def test_join_rejects_escape_arrow_local(tmp_path):
+    # pyarrow's local filesystem resolves ".." like fsspec's, so the root
+    # must hold behind ArrowFSWrapper too
+    pa_fs = pytest.importorskip("pyarrow.fs")
+    from fsspec.implementations.arrow import ArrowFSWrapper
+
+    root = tmp_path / "root"
+    root.mkdir()
+    (tmp_path / "secret").write_bytes(b"secret")
+    dirfs = DirFileSystem(str(root), ArrowFSWrapper(pa_fs.LocalFileSystem()))
+    with pytest.raises(ValueError, match="escapes"):
+        dirfs.cat_file("../secret")
+    assert dirfs._join("foo/../bar") == f"{dirfs.path}/foo/../bar"
+
+
 def test_join_rejects_escape_of_outer_root_over_inner_dirfs(tmp_path):
     # the outer root must hold even though the inner root is wider
     (tmp_path / "outer").mkdir()

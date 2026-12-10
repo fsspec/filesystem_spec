@@ -1,6 +1,7 @@
 from .. import filesystem
 from ..asyn import AsyncFileSystem
 from ..utils import _escapes_root, stringify_path
+from .arrow import ArrowFSWrapper
 from .asyn_wrapper import AsyncFileSystemWrapper
 from .cached import CachingFileSystem
 from .chained import ChainedFileSystem
@@ -10,15 +11,21 @@ from .local import LocalFileSystem
 def _resolves_dotdot(fs):
     """Whether ".." in paths handed to ``fs`` navigates a real directory tree.
 
-    Only the local filesystem resolves ".." against a directory tree; on object
-    stores it is a literal path part. Pass-through wrappers hand paths on
-    unchanged, so the filesystem at the bottom of the chain decides.
+    Only the local filesystem (fsspec's or pyarrow's) resolves ".." against a
+    directory tree; on object stores it is a literal path part. Pass-through
+    wrappers hand paths on unchanged, so the filesystem at the bottom of the
+    chain decides.
     """
     while True:
         if isinstance(fs, AsyncFileSystemWrapper):
             fs = fs.sync_fs
         elif isinstance(fs, (DirFileSystem, CachingFileSystem)):
             fs = fs.fs
+        elif isinstance(fs, ArrowFSWrapper):
+            # an ArrowFSWrapper only exists when pyarrow is installed
+            from pyarrow.fs import LocalFileSystem as ArrowLocalFileSystem
+
+            return isinstance(fs.fs, ArrowLocalFileSystem)
         else:
             return isinstance(fs, LocalFileSystem)
 
