@@ -443,3 +443,26 @@ def test_ls_file_keeps_its_name(monkeypatch):
 
     assert fs.ls("/user/data.csv") == ["/user/data.csv"]
     assert fs.ls("/user/data.csv", detail=True)[0]["name"] == "/user/data.csv"
+
+
+def test_read_in_transaction_uses_real_path(monkeypatch):
+    """Reading a file inside a transaction must not go to a staging path."""
+    fs = WebHDFS("localhost", skip_instance_cache=True)
+    fs.tempdir = "/stage"
+    urls = []
+
+    def request(method, url, params, **kwargs):
+        urls.append(url)
+        response = requests.Response()
+        response.status_code = 200
+        if params["op"] == "GETFILESTATUS":
+            response._content = b'{"FileStatus": {"type": "FILE", "length": 5}}'
+        else:
+            response._content = b"hello"
+        return response
+
+    monkeypatch.setattr(fs.session, "request", request)
+    with fs.transaction:
+        with fs.open("/input", "rb") as f:
+            assert f.read() == b"hello"
+    assert not any("/stage" in url for url in urls)
