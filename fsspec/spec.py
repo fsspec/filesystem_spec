@@ -2034,6 +2034,11 @@ class AbstractBufferedFile(io.IOBase):
 
     DEFAULT_BLOCK_SIZE = 5 * 2**20
     _details = None
+    # Subclasses that can fetch several ``(start, end)`` ranges together may set
+    # this to a method returning a list of bytes, each range read exactly as
+    # ``_fetch_range`` would read it; ``blockcache`` then requests its runs of
+    # missing blocks through it.
+    _fetch_ranges = None
 
     def __init__(
         self,
@@ -2107,29 +2112,15 @@ class AbstractBufferedFile(io.IOBase):
                 self.size = size
             else:
                 self.size = self.details["size"]
-            cat_ranges = getattr(self.fs, "cat_ranges", None)
             if (
                 cache_type == "blockcache"
                 and "multi_fetcher" not in cache_options
-                and cat_ranges is not None
-                and getattr(cat_ranges, "__func__", None)
-                is not AbstractFileSystem.cat_ranges
+                and self._fetch_ranges is not None
             ):
-                # The filesystem has its own cat_ranges (every async one does), so
-                # let BlockCache send its runs of missing blocks through it. The
-                # default cat_ranges calls cat_file per range, which reopens the
-                # file each time, so _fetch_range on this file is cheaper there.
-                path = self.path
-
-                def multi_fetcher(ranges):
-                    return cat_ranges(
-                        [path] * len(ranges),
-                        [start for start, _ in ranges],
-                        [end for _, end in ranges],
-                        on_error="raise",
-                    )
-
-                cache_options = {**cache_options, "multi_fetcher": multi_fetcher}
+                # Not fs.cat_ranges on the bare path: what _fetch_range sends can
+                # depend on state only the file holds, such as an object version,
+                # request headers given to open, or checks on the response.
+                cache_options = {**cache_options, "multi_fetcher": self._fetch_ranges}
             self.cache = caches[cache_type](
                 self.blocksize, self._fetch_range, self.size, **cache_options
             )
