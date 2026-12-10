@@ -24,8 +24,9 @@ class FSMap(MutableMapping):
     root: string
         prefix for all the files
     fs: FileSystem instance
-    check: bool (=True)
-        performs a touch at the location, to check for write access.
+    check: bool (=False)
+        performs a touch below the location, to check for write access. The
+        root itself need not exist, as with a new prefix on an object store.
 
     Examples
     --------
@@ -62,13 +63,19 @@ class FSMap(MutableMapping):
             if not self.fs.exists(root):
                 self.fs.mkdir(root)
         if check:
-            if not self.fs.exists(root):
+            # Probe with a write rather than requiring the root to exist: on
+            # object stores, a new root does not exist until a key is written
+            # below it, even after mkdir.
+            check_path = f"{root}/{uuid.uuid4().hex}"
+            try:
+                self.fs.touch(check_path)
+            except FileNotFoundError as exc:
+                if self.fs.exists(root):
+                    raise
                 raise ValueError(
                     f"Path {root} does not exist. Create "
-                    f" with the ``create=True`` keyword"
-                )
-            check_path = f"{root}/{uuid.uuid4().hex}"
-            self.fs.touch(check_path)
+                    f"with the ``create=True`` keyword"
+                ) from exc
             self.fs.rm(check_path)
 
     @cached_property
@@ -262,8 +269,8 @@ def get_mapper(
     url: str
         Root URL of mapping
     check: bool
-        Whether to attempt to read from the location before instantiation, to
-        check that the mapping does exist
+        Whether to write and remove a file below the location before
+        instantiation, to check for write access
     create: bool
         Whether to make the directory corresponding to the root before
         instantiating

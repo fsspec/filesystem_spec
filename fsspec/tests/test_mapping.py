@@ -41,6 +41,40 @@ def test_check_preserves_contents(tmp_path, protocol, key):
     assert dict(checked) == contents
 
 
+class _NoDirsMemoryFS(MemoryFileSystem):
+    """Memory filesystem whose directories, like object store prefixes, exist
+    only while they hold files: ``mkdir`` and ``makedirs`` do nothing."""
+
+    def mkdir(self, path, create_parents=True, **kwargs):
+        pass
+
+    def makedirs(self, path, exist_ok=False):
+        pass
+
+
+@pytest.mark.parametrize("create", [True, False])
+def test_check_new_root_without_directories(create):
+    # On S3 and similar stores, a new root does not exist until a key is
+    # written below it, even after mkdir; the write probe alone decides.
+    fs = _NoDirsMemoryFS(global_store=False, skip_instance_cache=True)
+
+    mapper = fs.get_mapper("/bucket/new", check=True, create=create)
+
+    assert fs.find("/") == []  # the probe file was removed
+    mapper["key"] = b"data"
+    assert fs.cat("/bucket/new/key") == b"data"
+
+
+def test_check_missing_local_root(tmp_path):
+    root = f"{tmp_path.as_posix()}/missing"
+    with pytest.raises(ValueError, match="create=True"):
+        fsspec.get_mapper(f"file://{root}", check=True)
+    assert not os.path.exists(root)
+
+    fsspec.get_mapper(f"file://{root}", check=True, create=True)
+    assert os.listdir(root) == []
+
+
 def test_getitems_errors(tmpdir):
     tmpdir = str(tmpdir)
     os.makedirs(os.path.join(tmpdir, "afolder"))
