@@ -1229,21 +1229,8 @@ class AbstractFileSystem(metaclass=_Cached):
     def cp_file(self, path1, path2, **kwargs):
         raise NotImplementedError
 
-    def copy(
-        self, path1, path2, recursive=False, maxdepth=None, on_error=None, **kwargs
-    ):
-        """Copy within two locations in the filesystem
-
-        on_error : "raise", "ignore"
-            If raise, any not-found exceptions will be raised; if ignore any
-            not-found exceptions will cause the path to be skipped; defaults to
-            raise unless recursive is true, where the default is ignore
-        """
-        if on_error is None and recursive:
-            on_error = "ignore"
-        elif on_error is None:
-            on_error = "raise"
-
+    def _copy_paths(self, path1, path2, recursive=False, maxdepth=None, **kwargs):
+        """The source and target of each ``cp_file`` call that ``copy`` makes"""
         if isinstance(path1, list) and isinstance(path2, list):
             # No need to expand paths when both source and destination
             # are provided as lists
@@ -1261,7 +1248,7 @@ class AbstractFileSystem(metaclass=_Cached):
                 # Non-recursive glob does not copy directories
                 paths1 = [p for p in paths1 if not (trailing_sep(p) or self.isdir(p))]
                 if not paths1:
-                    return
+                    return [], []
 
             source_is_file = len(paths1) == 1
             dest_is_dir = isinstance(path2, str) and (
@@ -1278,6 +1265,26 @@ class AbstractFileSystem(metaclass=_Cached):
                 exists=exists,
                 flatten=not source_is_str,
             )
+        return paths1, paths2
+
+    def copy(
+        self, path1, path2, recursive=False, maxdepth=None, on_error=None, **kwargs
+    ):
+        """Copy within two locations in the filesystem
+
+        on_error : "raise", "ignore"
+            If raise, any not-found exceptions will be raised; if ignore any
+            not-found exceptions will cause the path to be skipped; defaults to
+            raise unless recursive is true, where the default is ignore
+        """
+        if on_error is None and recursive:
+            on_error = "ignore"
+        elif on_error is None:
+            on_error = "raise"
+
+        paths1, paths2 = self._copy_paths(
+            path1, path2, recursive=recursive, maxdepth=maxdepth, **kwargs
+        )
 
         for p1, p2 in zip(paths1, paths2):
             try:
@@ -1377,6 +1384,16 @@ class AbstractFileSystem(metaclass=_Cached):
             if dst.startswith(src + "/"):
                 raise ValueError(f"Cannot move {path1!r} into itself, to {path2!r}")
             same = src == dst
+        elif isinstance(path1, list) and isinstance(path2, str):
+            dst = self._strip_protocol(path2).rstrip("/")
+            for source in map(stringify_path, path1):
+                if not isinstance(source, str) or has_magic(source):
+                    continue
+                src = self._strip_protocol(source).rstrip("/")
+                if dst == src or dst.startswith(src + "/"):
+                    raise ValueError(
+                        f"Cannot move {source!r} into itself, to {path2!r}"
+                    )
         if same:
             logger.debug("%s mv: The paths are the same, so no files were moved.", self)
         else:
@@ -1391,15 +1408,64 @@ class AbstractFileSystem(metaclass=_Cached):
                     return
                 sources, targets = zip(*moves)
                 path1, path2 = list(sources), list(targets)
+            copy_paths = None
+            if (
+                not isinstance(path2, list)
+                and self._uses_default_copy()
+                and self._may_move_onto_itself(path1, path2)
+            ):
+                # A destination directory that already holds a source, as in
+                # mv("dir/f", "dir"), makes copy target the source itself; the
+                # removal that follows would then delete the only copy.
+                paths1, paths2 = self._copy_paths(
+                    path1, path2, recursive=recursive, maxdepth=maxdepth
+                )
+                moves = []
+                for source, target in zip(paths1, paths2):
+                    if self._strip_protocol(source).rstrip("/") != (
+                        self._strip_protocol(target).rstrip("/")
+                    ):
+                        moves.append((source, target))
+                    elif not self.exists(source):
+                        raise FileNotFoundError(source)
+                if not moves:
+                    logger.debug(
+                        "%s mv: The sources are already at their destination, "
+                        "so no files were moved.",
+                        self,
+                    )
+                    return
+                if len(moves) < len(paths1):
+                    # Remove exactly the sources that were copied: expanding
+                    # path1 again would also match the ones left in place.
+                    sources, targets = (list(p) for p in zip(*moves))
+                    dirs = [p for p in sources if self.isdir(p)]
+                    files = [p for p in sources if p not in dirs]
+                    self.copy(sources, targets, on_error="raise")
+                    if files:
+                        self.rm(files)
+                    for p in sorted(dirs, key=lambda d: d.count("/"), reverse=True):
+                        if self.exists(p) and not self.ls(p, detail=False):
+                            self.rmdir(p)
+                    return
+                copy_paths = (paths1, paths2)
             if recursive and maxdepth is not None:
                 # copy only reaches maxdepth, so only remove what it copied
                 paths = self.expand_path(path1, recursive=True, maxdepth=maxdepth)
                 dirs = [p for p in paths if self.isdir(p)]
                 files = [p for p in paths if p not in dirs]
             # explicitly raise exception to prevent data corruption
-            self.copy(
-                path1, path2, recursive=recursive, maxdepth=maxdepth, on_error="raise"
-            )
+            if copy_paths is not None:
+                # the pairs are known already, so copy need not expand again
+                self.copy(*copy_paths, on_error="raise")
+            else:
+                self.copy(
+                    path1,
+                    path2,
+                    recursive=recursive,
+                    maxdepth=maxdepth,
+                    on_error="raise",
+                )
             if recursive and maxdepth is not None:
                 if files:
                     self.rm(files)
@@ -1409,6 +1475,33 @@ class AbstractFileSystem(metaclass=_Cached):
                         self.rmdir(p)
             else:
                 self.rm(path1, recursive=recursive)
+
+    def _uses_default_copy(self):
+        """Whether ``copy`` makes exactly the calls ``_copy_paths`` lists"""
+        from .asyn import AsyncFileSystem
+
+        if isinstance(self, AsyncFileSystem):
+            return type(self)._copy is AsyncFileSystem._copy
+        return type(self).copy is AbstractFileSystem.copy
+
+    def _may_move_onto_itself(self, path1, path2):
+        """Whether a source of ``mv`` may lie below the destination ``path2``
+
+        A glob may match paths below ``path2`` whatever its literal prefix.
+        """
+        path2 = stringify_path(path2)
+        if not isinstance(path2, str):
+            return False
+        dst = self._strip_protocol(path2).rstrip("/")
+        sources = path1 if isinstance(path1, list) else [path1]
+        return any(
+            isinstance(src, str)
+            and (
+                has_magic(src)
+                or self._strip_protocol(src).rstrip("/").startswith(dst + "/")
+            )
+            for src in map(stringify_path, sources)
+        )
 
     def rm_file(self, path):
         """Delete a file"""

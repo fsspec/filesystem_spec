@@ -2104,6 +2104,55 @@ def test_mv_into_own_subdirectory_is_refused(m):
     assert sorted(m.find("/mvnest2")) == ["/mvnest2/f", "/mvnest2/g"]
 
 
+@pytest.mark.parametrize(
+    "source, destination, recursive",
+    [
+        ("/mvparent/a/f", "/mvparent/a", False),
+        ("/mvparent/a/f", "/mvparent/a/", False),
+        ("/mvparent/a/*", "/mvparent/a", False),
+        ("/mvparent/*/f", "/mvparent/a", False),
+        (["/mvparent/a/f"], "/mvparent/a", False),
+        ("/mvparent/a/sub", "/mvparent/a", True),
+    ],
+)
+def test_mv_into_the_directory_holding_the_source_keeps_it(
+    m, source, destination, recursive
+):
+    m.pipe({"/mvparent/a/f": b"f", "/mvparent/a/sub/g": b"g"})
+    m.mv(source, destination, recursive=recursive)
+    assert m.cat("/mvparent/a/f") == b"f"
+    assert m.cat("/mvparent/a/sub/g") == b"g"
+
+
+def test_mv_moves_the_sources_not_already_at_their_destination(m):
+    m.pipe({"/mvsome/a/f": b"f", "/mvsome/g": b"g"})
+    m.mv(["/mvsome/a/f", "/mvsome/g"], "/mvsome/a")
+    assert sorted(m.find("/mvsome")) == ["/mvsome/a/f", "/mvsome/a/g"]
+    assert m.cat("/mvsome/a/f") == b"f"
+
+
+def test_mv_with_maxdepth_keeps_what_it_did_not_copy(m):
+    m.pipe({"/mvdeep/a/sub/g": b"g", "/mvdeep/a/sub/deep/h": b"h"})
+    m.mv(["/mvdeep/a/sub"], "/mvdeep/a", recursive=True, maxdepth=1)
+    assert m.cat("/mvdeep/a/g") == b"g"
+    assert m.cat("/mvdeep/a/sub/deep/h") == b"h"
+
+
+@pytest.mark.parametrize("destination", ["/mvlist/a", "/mvlist/a/sub"])
+def test_mv_list_into_itself_is_refused(m, destination):
+    m.pipe({"/mvlist/a/f": b"f", "/mvlist/a/sub/g": b"g"})
+    with pytest.raises(ValueError, match="into itself"):
+        m.mv(["/mvlist/a"], destination, recursive=True)
+    assert sorted(m.find("/mvlist")) == ["/mvlist/a/f", "/mvlist/a/sub/g"]
+
+
+@pytest.mark.parametrize("source", ["/mvmissing/a/nope", ["/mvmissing/a/nope"]])
+def test_mv_missing_source_in_the_destination_raises(m, source):
+    m.pipe("/mvmissing/a/f", b"f")
+    with pytest.raises(FileNotFoundError):
+        m.mv(source, "/mvmissing/a")
+
+
 class UnreadableSubdirFS(AbstractFileSystem):
     """A tree in which the ``locked`` subdirectory cannot be listed."""
 
