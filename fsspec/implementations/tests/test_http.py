@@ -142,6 +142,39 @@ def test_blockcache_runs_keep_the_file_request_options(encoded_range_server):
     assert all(h["Accept-Encoding"] == "identity" for h in ranged)
 
 
+@pytest.mark.parametrize("batch_size", [1, 2])
+def test_blockcache_runs_respect_batch_size(
+    encoded_range_server, monkeypatch, batch_size
+):
+    from fsspec.implementations.http import HTTPFile
+
+    active = peak = 0
+    original = HTTPFile.async_fetch_range
+
+    async def tracked(self, *args, **kwargs):
+        nonlocal active, peak
+        active += 1
+        peak = max(peak, active)
+        try:
+            await asyncio.sleep(0)
+            return await original(self, *args, **kwargs)
+        finally:
+            active -= 1
+
+    monkeypatch.setattr(HTTPFile, "async_fetch_range", tracked)
+    monkeypatch.setitem(fsspec.config.conf, "nofiles_gather_batch_size", batch_size)
+    server = encoded_range_server
+    fs = fsspec.filesystem("http", skip_instance_cache=True)
+    with fs.open(server.url, block_size=16, cache_type="blockcache") as f:
+        f.seek(32)
+        assert f.read(16) == server.content[32:48]
+        f.seek(0)
+        # two runs of missing blocks, read with at most batch_size requests at once
+        assert f.read(80) == server.content[:80]
+    assert peak == batch_size
+    assert active == 0
+
+
 @pytest.mark.parametrize(
     "encoded_range_server",
     [
