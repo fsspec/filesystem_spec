@@ -814,6 +814,24 @@ def test_merging(m):
     assert out == {"a": b"e", "b": b"s", "c": other, "d": other[4:10]}
 
 
+def test_cat_forwards_options_for_merged_ranges(m, mocker):
+    m.pipe_file("target", b"0123456789")
+    url = "memory://target"
+    fs = ReferenceFileSystem(
+        {"first": [url, 2, 5], "second": [url, 4, 3]},
+        fs=m,
+        skip_instance_cache=True,
+    )
+    spy = mocker.spy(fs.fss["memory"], "cat_ranges")
+    headers = {"X-Test": "read-options"}
+
+    assert fs.cat(["first", "second"], headers=headers) == {
+        "first": b"23456",
+        "second": b"456",
+    }
+    spy.assert_called_once_with([url], [2], [7], headers=headers)
+
+
 def test_cat_file_ranges(m):
     other = b"other test data"
     m.pipe("/b", other)

@@ -26,6 +26,8 @@ Enhancements
 
 Fixes
 
+- Forward per-call read options to backing filesystems when reading references in batches.
+
 - Honor encoding, error handling and newline options in cached batch text reads,
   closing earlier readers if opening the batch fails.
 
