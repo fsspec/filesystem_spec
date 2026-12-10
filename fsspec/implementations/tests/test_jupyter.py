@@ -8,12 +8,12 @@ import pytest
 
 import fsspec
 
-pytest.importorskip("notebook")
 requests = pytest.importorskip("requests")
 
 
 @pytest.fixture()
 def jupyter(tmpdir):
+    pytest.importorskip("notebook")
     tmpdir = str(tmpdir)
     os.environ["JUPYTER_TOKEN"] = "blah"
     try:
@@ -139,6 +139,32 @@ def test_move_bare_paths():
     fs.session.patch.assert_called_once_with(
         "http://localhost:8888/api/contents/folder/a%23b", json={"path": "folder/c%d"}
     )
+
+
+def test_pipe_file_create_mode():
+    fs = fsspec.filesystem(
+        "jupyter", url="http://localhost:8888", skip_instance_cache=True
+    )
+    fs.session = Mock()
+    fs.session.get.return_value.status_code = 200
+    fs.session.get.return_value.json.side_effect = lambda: {
+        "path": "folder/a.txt",
+        "type": "file",
+        "size": 3,
+        "content": None,
+    }
+    with pytest.raises(FileExistsError):
+        fs.pipe_file("folder/a.txt", b"new", mode="create")
+    fs.session.put.assert_not_called()
+
+    fs.pipe_file("folder/a.txt", b"new")
+    fs.session.put.assert_called_once()
+
+    fs.session.get.return_value.status_code = 404
+    fs.session.put.reset_mock()
+    fs.pipe_file("folder/b.txt", b"new", mode="create")
+    fs.session.put.assert_called_once()
+    assert fs.session.put.call_args.args[0].endswith("/api/contents/folder/b.txt")
 
 
 @pytest.mark.parametrize("protocol", ["jupyter", "jlab"])

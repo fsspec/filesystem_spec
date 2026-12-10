@@ -328,6 +328,8 @@ Fixes
 - Ignore the ``Content-Range`` total as the size in async HTTP ``info`` when the
   response has a ``Content-Encoding``, as already done for ``Content-Length``.
 - Accept a list of paths in ``WebHDFS.rm``, as the base ``rm`` does.
+- Raise ``FileExistsError`` from ``JupyterFileSystem.pipe_file`` with ``mode="create"``
+  when the file already exists, instead of overwriting it.
 
 
 2026.9.0

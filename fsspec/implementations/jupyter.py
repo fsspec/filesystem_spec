@@ -77,8 +77,10 @@ class JupyterFileSystem(fsspec.AbstractFileSystem):
             b = base64.b64decode(out["content"])
         return b[start:end]
 
-    def pipe_file(self, path, value, **_):
+    def pipe_file(self, path, value, mode="overwrite", **_):
         path = self._strip_protocol(path)
+        if mode == "create" and self.exists(path):
+            raise FileExistsError(path)
         json = {
             "name": path.rsplit("/", 1)[-1],
             "path": path,
