@@ -5,7 +5,7 @@ import os
 import shutil
 import tarfile
 import tempfile
-from io import BytesIO
+from io import DEFAULT_BUFFER_SIZE, BytesIO
 from typing import TYPE_CHECKING
 
 import pytest
@@ -80,6 +80,22 @@ def test_compressions(recipe):
 
         # Verify content of a sample file.
         assert fs.cat("b") == b"hello"
+
+
+def test_interleaved_gzip_member_reads():
+    # Read past the member's buffer so the archive has to seek again.
+    data = b"abc" * DEFAULT_BUFFER_SIZE
+    split = DEFAULT_BUFFER_SIZE + 1
+    with temptar({"first": data, "second": b"123"}, mode="w:gz", suffix=".tar.gz") as t:
+        fs = fsspec.filesystem("tar", fo=t)
+        with fs.open("first") as first:
+            assert first.read(1) == b"a"
+            with fs.open("second") as second:
+                assert second.read(1) == b"1"
+                assert first.read(split - 1) == data[1:split]
+                assert second.read() == b"23"
+            assert first.read() == data[split:]
+        fs.close()
 
 
 @pytest.fixture(

@@ -330,6 +330,10 @@ Fixes
 - Accept a list of paths in ``WebHDFS.rm``, as the base ``rm`` does.
 
 
+Other
+
+- Add regression coverage for interleaved reads from a gzipped TAR archive (#1064).
+
 2026.9.0
 --------
 
