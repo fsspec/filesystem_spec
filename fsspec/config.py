@@ -6,8 +6,23 @@ import os
 import warnings
 from typing import Any
 
+from .utils import home_dir
+
 conf: dict[str, dict[str, Any]] = {}
-default_conf_dir = os.path.join(os.path.expanduser("~"), ".config/fsspec")
+
+
+def _default_conf_dir() -> str:
+    """``~/.config/fsspec``, or "" when there is no home directory.
+
+    Without one, the "~" stays in the path and the defaults of every
+    filesystem, credentials among them, would come from
+    "./~/.config/fsspec" under the process working directory.
+    """
+    home = home_dir()
+    return os.path.join(home, ".config/fsspec") if home else ""
+
+
+default_conf_dir = _default_conf_dir()
 conf_dir = os.environ.get("FSSPEC_CONFIG_DIR", default_conf_dir)
 
 

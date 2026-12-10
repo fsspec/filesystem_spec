@@ -525,6 +525,18 @@ def test_known_hosts_are_loaded(fake_client):
     assert fs.client.system_host_keys_file == os.path.expanduser("~/.ssh/known_hosts")
 
 
+def test_no_home_directory_has_no_known_hosts(fake_client, monkeypatch):
+    """Without a home directory to resolve, "~/.ssh/known_hosts" is a path under
+    the process working directory, and the host keys of whoever can write there
+    would be trusted."""
+    for name in ("HOME", "USERPROFILE"):
+        monkeypatch.setenv(name, "~")
+
+    fs = fsspec.filesystem("sftp", host="host", skip_instance_cache=True)
+
+    assert fs.client.system_host_keys_file is None
+
+
 def test_known_hosts_file(fake_client):
     fs = fsspec.filesystem(
         "sftp",

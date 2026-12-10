@@ -19,6 +19,7 @@ from fsspec.utils import (
     get_file_extension,
     get_protocol,
     glob_translate,
+    home_dir,
     infer_storage_options,
     merge_offset_ranges,
     mirror_from,
@@ -939,6 +940,24 @@ def test_glob_matches_a_name_containing_a_backslash():
         ]
     finally:
         fs.store.clear()
+
+
+@pytest.mark.parametrize("home", ("~", os.path.join("relative", "home")))
+def test_home_dir_that_is_not_absolute(monkeypatch, home):
+    """What expanduser("~") can hand back instead of an absolute path: the name
+    itself, when neither the environment nor the password database resolves a
+    home directory, or a relative HOME."""
+    for name in ("HOME", "USERPROFILE"):
+        monkeypatch.setenv(name, home)
+
+    assert home_dir() is None
+
+
+def test_home_dir(tmp_path, monkeypatch):
+    for name in ("HOME", "USERPROFILE"):
+        monkeypatch.setenv(name, str(tmp_path))
+
+    assert home_dir() == str(tmp_path)
 
 
 @pytest.mark.parametrize(

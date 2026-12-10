@@ -7,7 +7,7 @@ from dataclasses import dataclass
 import aiohttp
 from aiohttp import hdrs
 
-from ..utils import stringify_path
+from ..utils import home_dir, stringify_path
 from .http import HTTPFileSystem
 
 DOWNLOAD_URL = "https://archive.org/download/"
@@ -24,14 +24,18 @@ def ia_config_path():
     Searched the way the ``internetarchive`` package searches: ``$IA_CONFIG_FILE``,
     ``$XDG_CONFIG_HOME/internetarchive/ia.ini`` (``XDG_CONFIG_HOME`` defaulting to
     ``~/.config``), ``~/.config/ia.ini``, ``~/.ia``. The first existing file wins.
+    The home-relative names are skipped when there is no home directory, so that
+    they are never looked up under the process working directory.
     """
-    home = os.path.expanduser("~")
-    xdg = os.environ.get("XDG_CONFIG_HOME") or os.path.join(home, ".config")
+    home = home_dir()
+    xdg = os.environ.get("XDG_CONFIG_HOME") or (
+        os.path.join(home, ".config") if home else None
+    )
     candidates = [
         os.environ.get(ENV_CONFIG_FILE),
-        os.path.join(xdg, "internetarchive", "ia.ini"),
-        os.path.join(home, ".config", "ia.ini"),
-        os.path.join(home, ".ia"),
+        os.path.join(xdg, "internetarchive", "ia.ini") if xdg else None,
+        os.path.join(home, ".config", "ia.ini") if home else None,
+        os.path.join(home, ".ia") if home else None,
     ]
     return next((p for p in candidates if p and os.path.isfile(p)), None)
 
