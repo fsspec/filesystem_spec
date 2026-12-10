@@ -231,6 +231,29 @@ def test_rm(fs, remote_dir):
     assert not fs.exists(remote_dir + "/dir")
 
 
+def test_rmdir(fs, remote_dir):
+    fs.mkdir(remote_dir + "/dir")
+    fs.touch(remote_dir + "/dir/a.txt")
+    with pytest.raises(OSError) as exc:
+        fs.rmdir(remote_dir + "/dir")
+    assert exc.value.errno == errno.ENOTEMPTY
+    assert fs.exists(remote_dir + "/dir/a.txt")
+
+    fs.rm(remote_dir + "/dir/a.txt")
+    fs.mkdir(remote_dir + "/dir/sub")
+    with pytest.raises(OSError) as exc:
+        fs.rmdir(remote_dir + "/dir")
+    assert exc.value.errno == errno.ENOTEMPTY
+    assert fs.isdir(remote_dir + "/dir/sub")
+
+    fs.rmdir(remote_dir + "/dir/sub")
+    fs.rmdir(remote_dir + "/dir")
+    assert not fs.exists(remote_dir + "/dir")
+
+    with pytest.raises(FileNotFoundError):
+        fs.rmdir(remote_dir + "/missing")
+
+
 def test_ls(fs, remote_dir):
     if remote_dir != "/":
         remote_dir = remote_dir + "/"

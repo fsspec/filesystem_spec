@@ -26,6 +26,9 @@ Enhancements
 
 Fixes
 
+- Make ``ArrowFSWrapper.rmdir`` raise ``ENOTEMPTY`` on a non-empty directory
+  instead of deleting it and everything under it (#2582).
+
 - Honor encoding, error handling and newline options in cached batch text reads,
   closing earlier readers if opening the batch fails.
 
