@@ -49,9 +49,9 @@ may need on a small part of a file, and does not, therefore want to be forced in
 whole thing.
 
 These files offer buffering of both read and write operations, so that
-communication with the remote resource is limited. The size of the buffer is generally configured
-with the ``blocksize=`` kwarg at open time, although the implementation may have some minimum or
-maximum sizes that need to be respected.
+communication with the remote resource is limited. To configure buffering, pass ``block_size``
+in bytes to :meth:`fsspec.spec.AbstractFileSystem.open`. Individual implementations may enforce
+minimum or maximum sizes.
 
 For reading, a number of buffering schemes are available, listed in ``fsspec.caching.caches``
 (see :ref:`readbuffering`), or "none" for no buffering at all, e.g., for a simple read-ahead
@@ -60,7 +60,7 @@ buffer, you can do
 .. code-block:: python
 
    fs = fsspec.filesystem(...)
-   with fs.open(path, mode='rb', cache_type='readahead') as f:
+   with fs.open(path, mode='rb', block_size=1024**2, cache_type='readahead') as f:
        use_for_something(f)
 
 Transparent text-mode and compression
