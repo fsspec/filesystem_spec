@@ -794,7 +794,7 @@ class ReferenceFileSystem(AsyncFileSystem):
             for ref in self.references.values():
                 if callable(ref):
                     ref = ref()
-                if isinstance(ref, list) and ref[0]:
+                if isinstance(ref, list) and isinstance(ref[0], str) and ref[0]:
                     protocol, _ = fsspec.core.split_protocol(ref[0])
                     if protocol not in self.fss:
                         fs = filesystem(protocol, **(remote_options or {}))
