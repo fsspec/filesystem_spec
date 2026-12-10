@@ -117,6 +117,12 @@ class MemoryFileSystem(AbstractFileSystem):
                 }
             }
 
+        if kwargs.get("on_error", "omit") != "omit" and not self.exists(path):
+            # Use walk's error handling for a missing root when requested.
+            return super().find(
+                path, maxdepth=maxdepth, withdirs=withdirs, detail=detail, **kwargs
+            )
+
         # Uniform prefix so that the search root "" (the filesystem root) and a
         # nested path are handled the same way; rel depth is rel.count("/") + 1.
         prefix = path + "/" if path else "/"

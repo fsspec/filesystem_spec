@@ -1309,6 +1309,27 @@ def test_find_matches_generic(m):
                     assert got == expected, (root, maxdepth, withdirs, detail)
 
 
+def test_find_missing_path_honors_error_policy(m):
+    with pytest.raises(FileNotFoundError, match="/missing"):
+        m.find("/missing", on_error="raise")
+
+    errors = []
+    assert m.find("/missing", detail=True, on_error=errors.append) == {}
+    assert len(errors) == 1
+    assert isinstance(errors[0], FileNotFoundError)
+    assert errors[0].args == ("/missing",)
+    assert m.find("/missing", on_error="omit") == []
+
+
+def test_find_error_policy_accepts_empty_directories_and_shallow_searches(m):
+    m.mkdir("/empty")
+    m.pipe_file("/nested/subdir/file.txt", b"data")
+
+    assert m.find("/empty", on_error="raise") == []
+    assert m.find("/nested", maxdepth=1, on_error="raise") == []
+    assert m.find("/nested", on_error="raise") == ["/nested/subdir/file.txt"]
+
+
 @pytest.mark.parametrize("root", ["", "/data"])
 @pytest.mark.parametrize("maxdepth", [1, 2, 5, None])
 @pytest.mark.parametrize("detail", [False, True])
