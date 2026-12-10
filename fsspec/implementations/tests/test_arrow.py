@@ -25,6 +25,30 @@ def test_makedirs_existing_directory(tmp_path, name):
     assert path.is_dir()
 
 
+@pytest.mark.parametrize(
+    "maxdepth, remaining",
+    [
+        (1, ["sub", "sub/deep", "sub/deep/low", "sub/mid"]),
+        (2, ["sub", "sub/deep", "sub/deep/low"]),
+        (3, []),
+        (None, []),
+    ],
+)
+def test_rm_maxdepth(tmp_path, maxdepth, remaining):
+    fs = ArrowFSWrapper(pyarrow_fs.LocalFileSystem())
+    root = tmp_path / "root"
+    (root / "sub" / "deep").mkdir(parents=True)
+    (root / "empty").mkdir()
+    for name in ["top", "sub/mid", "sub/deep/low"]:
+        (root / name).write_bytes(b"data")
+
+    fs.rm(root.as_posix(), recursive=True, maxdepth=maxdepth)
+
+    found = sorted(p.relative_to(root).as_posix() for p in root.rglob("*"))
+    assert found == remaining
+    assert root.exists() == bool(remaining)
+
+
 @pytest.mark.parametrize("mode", ["rb", "wb"])
 def test_arrow_file_closed_state_follows_stream(tmp_path, mode):
     path = tmp_path / "data"
