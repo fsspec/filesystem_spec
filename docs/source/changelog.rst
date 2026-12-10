@@ -51,6 +51,9 @@ Fixes
 - Do not send ``HTTPFileSystem`` ``client_kwargs`` basic auth to another origin
   after a redirect.
 
+- Remove custom request headers on cross-origin redirects in the blocking
+  ``http_sync`` filesystem too, as the async one does.
+
 - Accept ``recursive`` and copy folders and lists of paths in ``SMBFileSystem.copy`` (#2557).
   A single source path now follows the generic glob rules, so brackets in its
   name form a pattern. To copy such a file by its literal name, pass both paths
