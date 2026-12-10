@@ -508,3 +508,17 @@ def test_rm_list(fs, remote_dir):
     assert not fs.exists(remote_dir + "/a.txt")
     assert not fs.exists(remote_dir + "/b.txt")
     assert not fs.exists(remote_dir + "/dir")
+
+
+@pytest.mark.parametrize(
+    "start, end",
+    [(None, 4), (0, 4), (None, -2), (0, -2), (2, -2), (-3, None), (2, None)],
+)
+def test_cat_file_range(tmp_path, start, end):
+    fs = ArrowFSWrapper(pyarrow_fs.LocalFileSystem())
+    path = tmp_path / "data"
+    path.write_bytes(b"0123456789")
+
+    assert (
+        fs.cat_file(path.as_posix(), start=start, end=end) == b"0123456789"[start:end]
+    )

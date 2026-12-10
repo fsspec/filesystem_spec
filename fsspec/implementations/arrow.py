@@ -221,7 +221,8 @@ class ArrowFSWrapper(AbstractFileSystem):
         return self.fs.get_file_info(path).mtime
 
     def cat_file(self, path, start=None, end=None, **kwargs):
-        kwargs.setdefault("seekable", start not in [None, 0])
+        # an end bound needs tell() and seek(), which input streams do not have
+        kwargs.setdefault("seekable", start not in [None, 0] or end is not None)
         return super().cat_file(path, start, end, **kwargs)
 
     def get_file(self, rpath, lpath, **kwargs):
