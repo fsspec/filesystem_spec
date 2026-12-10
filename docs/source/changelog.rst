@@ -30,7 +30,7 @@ Fixes
   closing earlier readers if opening the batch fails.
 
 - Keep the source of ``mv`` when the destination is the directory that already
-  holds it, as in ``fs.mv("dir/f", "dir")``, instead of deleting it.
+  holds it, as in ``fs.mv("dir/f", "dir")``, instead of deleting it (#2606).
 - Reject writes through read-only memory file handles (#2193).
 - Raise an error when WebHDFS refuses a delete instead of reporting success.
 - Keep failed whole-file cache refreshes eligible for retry instead of marking
