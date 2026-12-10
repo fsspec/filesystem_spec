@@ -82,3 +82,33 @@ def test_github_rm():
     )
     with pytest.raises(FileNotFoundError):
         fs.rm("/this-file-doesnt-exist")
+
+
+def test_github_rm_recursive_deletes_only_files(monkeypatch):
+    from fsspec.implementations.github import GithubFileSystem
+
+    listing = {
+        "": [{"name": "data", "type": "directory", "size": 0, "sha": "0"}],
+        "data": [
+            {"name": "data/a.csv", "type": "file", "size": 1, "sha": "1"},
+            {"name": "data/sub", "type": "directory", "size": 0, "sha": "2"},
+        ],
+        "data/sub": [{"name": "data/sub/b.csv", "type": "file", "size": 1, "sha": "3"}],
+    }
+    deleted = []
+
+    def ls(self, path, detail=False, **kwargs):
+        entries = listing[self._strip_protocol(path)]
+        return entries if detail else [e["name"] for e in entries]
+
+    def rm_file(self, path, message=None, **kwargs):
+        deleted.append(path)
+        self.invalidate_cache(path)
+
+    monkeypatch.setattr(GithubFileSystem, "ls", ls)
+    monkeypatch.setattr(GithubFileSystem, "rm_file", rm_file)
+    fs = GithubFileSystem(
+        org="o", repo="r", sha="main", username="u", token="t", skip_instance_cache=True
+    )
+    fs.rm("data", recursive=True)
+    assert sorted(deleted) == ["data/a.csv", "data/sub/b.csv"]
