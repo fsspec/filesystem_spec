@@ -331,6 +331,25 @@ def test_rename_response_checked(monkeypatch):
     fs.mv("/source", "/target")
 
 
+def test_rename_strips_destination_protocol(monkeypatch):
+    """HDFS only accepts an absolute path as the RENAME destination."""
+    from unittest.mock import Mock
+
+    fs = object.__new__(WebHDFS)
+    response = Mock()
+    response.json.return_value = {"boolean": True}
+    call = Mock(return_value=response)
+    monkeypatch.setattr(fs, "_call", call)
+
+    fs.mv("webhdfs://host/source", "webhdfs://host/target")
+    call.assert_called_once_with(
+        "RENAME",
+        method="put",
+        path="webhdfs://host/source",
+        destination="/target",
+    )
+
+
 def test_delete_response_checked(monkeypatch):
     """WebHDFS must not report success when HDFS refuses a delete."""
     from unittest.mock import Mock
