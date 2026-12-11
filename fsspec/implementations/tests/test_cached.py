@@ -2,6 +2,7 @@ import asyncio
 import json
 import os
 import pathlib
+import pickle
 import shutil
 import tempfile
 import threading
@@ -1410,6 +1411,31 @@ def test_cached_write(protocol):
 
     assert sorted(os.listdir(d)) == ["0.out", "1.out"]
     assert not os.path.exists(fn)
+
+
+@pytest.mark.parametrize("protocol", ["simplecache", "filecache"])
+@pytest.mark.parametrize("mode", ["wb", "ab", "r+b"])
+def test_cached_write_pickle(tmp_path, protocol, mode):
+    target = tmp_path / "target"
+    target.write_bytes(b"old")
+    fs = fsspec.filesystem(
+        protocol, target_protocol="file", cache_storage=str(tmp_path / "cache")
+    )
+    original = fs.open(str(target), mode)
+    try:
+        original.write(b"hello")
+        resumed = pickle.loads(pickle.dumps(original))
+        try:
+            assert resumed.tell() == original.tell()
+            # Serializing must not upload the uncommitted file.
+            assert target.read_bytes() == b"old"
+            resumed.write(b" world")
+        finally:
+            resumed.close()
+        expected = b"oldhello world" if mode == "ab" else b"hello world"
+        assert target.read_bytes() == expected
+    finally:
+        original.close()
 
 
 @pytest.mark.parametrize("protocol", ["simplecache", "filecache"])

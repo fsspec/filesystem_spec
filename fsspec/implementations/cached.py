@@ -1236,6 +1236,8 @@ class LocalTempFile:
         self.kwargs = kwargs
 
     def __reduce__(self):
+        # Make buffered writes visible to the handle reopened during unpickling.
+        self.fh.flush()
         # always open in r+b to allow continuing writing at a location
         return (
             LocalTempFile,
