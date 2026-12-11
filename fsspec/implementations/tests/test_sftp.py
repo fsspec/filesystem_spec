@@ -406,6 +406,23 @@ def test_put_file_with_url(fake_client, tmp_path, protocol):
     assert (remote / "parent/target").read_bytes() == b"uploaded content"
 
 
+def test_rm_file_with_url(fake_client, tmp_path):
+    class LocalSFTP:
+        def stat(self, path):
+            return (tmp_path / path.lstrip("/")).stat()
+
+        def remove(self, path):
+            (tmp_path / path.lstrip("/")).unlink()
+
+    (tmp_path / "file").write_bytes(b"")
+    fs = fsspec.filesystem("sftp", host="host", skip_instance_cache=True)
+    fs.ftp = LocalSFTP()
+
+    fs.rm_file("sftp://host/file")
+
+    assert not (tmp_path / "file").exists()
+
+
 @pytest.mark.parametrize("create_parents", [True, False])
 @pytest.mark.parametrize("mode", [0o700, 0o750, None])
 def test_mkdir_permissions(fake_client, tmp_path, create_parents, mode):
