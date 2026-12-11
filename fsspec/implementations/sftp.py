@@ -161,8 +161,12 @@ class SFTPFileSystem(AbstractFileSystem):
         ----------
         host: str
             Hostname or IP as a string
-        temppath: str
-            Location on the server to put files, when within a transaction
+        temppath: str, optional
+            Directory on the server to stage files in while inside a
+            transaction. By default a staged file is created next to its
+            target instead, which keeps it under the permissions of the
+            directory the data is going to and the commit a rename within
+            one filesystem.
         host_key_policy: str or paramiko.MissingHostKeyPolicy, optional
             What to do with a host that is not in the known hosts file, which is
             ``~/.ssh/known_hosts`` or ``known_hosts``. Passed to
@@ -209,7 +213,7 @@ class SFTPFileSystem(AbstractFileSystem):
         if self._cached:
             return
         super().__init__(**ssh_kwargs)
-        self.temppath = ssh_kwargs.pop("temppath", "/tmp")  # remote temp directory
+        self.temppath = ssh_kwargs.pop("temppath", None)  # remote staging directory
         self.known_hosts = (
             None if known_hosts is None else os.path.expanduser(known_hosts)
         )
@@ -365,6 +369,24 @@ class SFTPFileSystem(AbstractFileSystem):
         else:
             self.ftp.get(self._strip_protocol(rpath), lpath)
 
+    def _temp_path(self, path):
+        """Where to stage a write that is renamed onto ``path`` on commit.
+
+        Without an explicit ``temppath``, the staging file is created in the
+        directory of its target. paramiko sends no permission attributes with
+        the open, so the server creates the file with its own default mode
+        (0666 & ~umask, usually 0644): in a shared directory such as ``/tmp``,
+        which is world-writable on a POSIX host, every other account on the
+        server can read the contents while they are being written, however
+        restricted the target directory is. A shared temporary directory is
+        also often a separate filesystem, where the commit cannot be a rename.
+        """
+        name = f".{uuid.uuid4().hex}.tmp"
+        if self.temppath is not None:
+            return "/".join([self.temppath.rstrip("/"), name])
+        head, sep, _ = self._strip_protocol(path).rpartition("/")
+        return f"{head}{sep}{name}"
+
     def _open(self, path, mode="rb", block_size=None, **kwargs):
         """
         block_size: int or None
@@ -374,7 +396,7 @@ class SFTPFileSystem(AbstractFileSystem):
         logger.debug("Opening file %s", path)
         if kwargs.get("autocommit", True) is False:
             # writes to temporary file, move on commit
-            path2 = "/".join([self.temppath, str(uuid.uuid4())])
+            path2 = self._temp_path(path)
             f = self.ftp.open(
                 path2, mode, bufsize=block_size if block_size is not None else -1
             )

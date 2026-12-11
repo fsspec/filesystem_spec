@@ -465,6 +465,65 @@ def test_open_buffer_size(fake_client, autocommit, block_size):
             assert f in fs.transaction.files
 
 
+class _ServerSideSFTP:
+    """The server's own filesystem, rooted at a local directory."""
+
+    def __init__(self, root):
+        self.root = root
+
+    def _local(self, path):
+        return self.root / path.lstrip("/")
+
+    def open(self, path, mode, bufsize=-1):
+        return open(self._local(path), mode if "b" in mode else mode + "b")
+
+    def stat(self, path):
+        return os.stat(self._local(path))
+
+    def posix_rename(self, old, new):
+        os.rename(self._local(old), self._local(new))
+
+    def remove(self, path):
+        os.remove(self._local(path))
+
+
+def test_transaction_stages_file_next_to_target(fake_client, tmp_path):
+    shared = tmp_path / "tmp"
+    shared.mkdir(mode=0o1777)
+    private = tmp_path / "private"
+    private.mkdir(mode=0o700)
+    fs = fsspec.filesystem("sftp", host="host", skip_instance_cache=True)
+    fs.ftp = _ServerSideSFTP(tmp_path)
+
+    with fs.transaction:
+        with fs.open("/private/credentials", "wb") as f:
+            f.write(b"token")
+            staged = f.temppath
+        assert staged.rsplit("/", 1)[0] == "/private"
+        assert list(shared.iterdir()) == []
+
+    assert (private / "credentials").read_bytes() == b"token"
+    assert [path.name for path in private.iterdir()] == ["credentials"]
+
+
+def test_transaction_stages_file_in_given_temppath(fake_client, tmp_path):
+    staging = tmp_path / "staging"
+    staging.mkdir()
+    (tmp_path / "private").mkdir()
+    fs = fsspec.filesystem(
+        "sftp", host="host", temppath="/staging", skip_instance_cache=True
+    )
+    fs.ftp = _ServerSideSFTP(tmp_path)
+
+    with fs.transaction:
+        with fs.open("/private/credentials", "wb") as f:
+            f.write(b"token")
+            assert f.temppath.rsplit("/", 1)[0] == "/staging"
+
+    assert (tmp_path / "private/credentials").read_bytes() == b"token"
+    assert list(staging.iterdir()) == []
+
+
 @pytest.mark.parametrize(
     ("name", "cls"),
     [
