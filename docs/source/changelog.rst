@@ -46,6 +46,10 @@ Fixes
 - Read committed FTP files at their original paths inside transactions (#2463).
 - Raise ``FileExistsError`` when ``FTPFileSystem.makedirs`` targets an existing file, even with ``exist_ok=True``.
 
+- Stage ``SFTPFileSystem`` transaction writes next to their target instead of in
+  the server's shared ``/tmp``, where other accounts could read them while they
+  were being written. Pass ``temppath=`` to choose a staging directory.
+
 - Remove custom request headers on cross-origin HTTP redirects to avoid forwarding credentials to another host (#2206).
 
 - Do not send ``HTTPFileSystem`` ``client_kwargs`` basic auth to another origin
