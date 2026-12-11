@@ -271,6 +271,16 @@ class TestAnyArchive:
             assert fs._all_dirnames(["f1", "d1/f1", "d2/f1"]) == {"d1", "d2"}
             assert fs._all_dirnames(["d1/d1/d1/f1"]) == {"d1", "d1/d1", "d1/d1/d1"}
 
+    def test_all_dirnames_deeply_nested(self, scenario: ArchiveTestScenario):
+        import sys
+
+        depth = sys.getrecursionlimit() + 10
+        member = "d/" * depth + "data.txt"
+        with scenario.provider({member: b"archive data"}) as archive:
+            fs = fsspec.filesystem(scenario.protocol, fo=archive)
+            assert fs.ls("", detail=False) == ["d"]
+            assert fs.cat(member) == b"archive data"
+
     def test_ls(self, scenario: ArchiveTestScenario):
         with scenario.provider(archive_data) as archive:
             fs = fsspec.filesystem(scenario.protocol, fo=archive)

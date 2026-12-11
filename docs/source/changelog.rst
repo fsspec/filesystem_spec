@@ -18,6 +18,12 @@ Enhancements
   operations that fill the cache on a miss, so ``filecache``/``simplecache``
   opens can report download progress (#1623)
 
+- ``BlockCache`` fetches a run of blocks it does not hold in one request
+  instead of one request per block, so a read spanning many blocks no longer
+  costs that many serialized round trips; on filesystems with their own
+  ``cat_ranges`` (all async ones) the runs are requested together through it
+  (#1960)
+
 Fixes
 
 - Honor encoding, error handling and newline options in cached batch text reads,
@@ -38,6 +44,7 @@ Fixes
 - Reject mixed source or destination backends in ``GenericFileSystem.copy``(#2302).
 - Allow listing cache items and values with bounded LRU caching (#2419).
 - Read committed FTP files at their original paths inside transactions (#2463).
+- Raise ``FileExistsError`` when ``FTPFileSystem.makedirs`` targets an existing file, even with ``exist_ok=True``.
 - Keep a path from a list in ``open_files``/``get_fs_token_paths`` when it contains
   glob characters but matches nothing as a pattern and exists as written, such as
   ``file[1].csv`` or an S3 key with ``?versionId=`` (#1439).
