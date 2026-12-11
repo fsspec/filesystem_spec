@@ -499,6 +499,9 @@ def test_package_version(monkeypatch):
         ("bytes 2-4/10", (2, 4, 10)),
         ("bytes 2-4/*", (2, 4, None)),
         ("bytes */10", (None, None, 10)),
+        ("Bytes 2-4/10", (2, 4, 10)),
+        ("BYTES 2-4/*", (2, 4, None)),
+        ("bYtEs */10", (None, None, 10)),
         ("invalid", (None, None, None)),
     ],
 )

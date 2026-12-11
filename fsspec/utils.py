@@ -726,7 +726,11 @@ def parse_content_range_header(
     headers: Mapping[str, str],
 ) -> tuple[int | None, int | None, int | None]:
     """Return ``(start, end, total)`` from a ``Content-Range`` header."""
-    m = re.match(r"bytes (\d+-\d+|\*)/(\d+|\*)", headers.get("Content-Range", ""))
+    m = re.match(
+        r"bytes (\d+-\d+|\*)/(\d+|\*)",
+        headers.get("Content-Range", ""),
+        re.IGNORECASE | re.ASCII,
+    )
     if not m:
         return None, None, None
     if m[1] == "*":
