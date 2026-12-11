@@ -390,6 +390,7 @@ class SFTPFileSystem(AbstractFileSystem):
         return f
 
     def _rm(self, path):
+        path = self._strip_protocol(path)
         if self.isdir(path):
             self.ftp.rmdir(path)
         else:
