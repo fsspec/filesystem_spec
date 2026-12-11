@@ -26,6 +26,9 @@ Enhancements
 
 Fixes
 
+- Defer local append writes until transaction commit and preserve the original
+  file when the transaction is discarded.
+
 - Honor encoding, error handling and newline options in cached batch text reads,
   closing earlier readers if opening the batch fails.
 
