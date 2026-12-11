@@ -33,7 +33,8 @@ Fixes
 - Raise an error when WebHDFS refuses a delete instead of reporting success.
 - Keep failed whole-file cache refreshes eligible for retry instead of marking
   stale contents as current.
-
+- Fix ``SimpleCacheFileSystem.ls`` in a write transaction raising on staged files that
+  are already closed, and listing the same name more than once.
 - Honor ``exist_ok=False`` in Arrow-backed ``makedirs`` operations (#2415).
 - Accept caller-owned file-like destinations in asynchronous reference downloads.
 - Persist cache entry removal so a partial refill after eviction does not reuse stale block metadata.
