@@ -142,7 +142,8 @@ def test_recursive_copy_flat_store_marker(payload, maxdepth):
         **{
             name: {
                 "name": name,
-                "type": "file",
+                # GCS may report a slash-suffixed marker object as a directory.
+                "type": "directory" if name.endswith("marker/") else "file",
                 "size": len(data),
             }
             for name, data in objects.items()
@@ -203,7 +204,8 @@ async def test_async_flat_store_marker(payload, maxdepth):
 
     entries = {
         "bucket/src": {"type": "directory"},
-        "bucket/src/marker/": {"type": "file"},
+        # Exercise backends that misclassify slash-suffixed marker objects.
+        "bucket/src/marker/": {"type": "directory"},
         "bucket/src/data": {"type": "file"},
     }
 
@@ -368,7 +370,7 @@ def test_flat_store_marker_move(maxdepth, fail_copy):
 
     entries = {
         "bucket/src": {"type": "directory"},
-        source: {"type": "file", "size": len(payload)},
+        source: {"type": "directory", "size": len(payload)},
     }
 
     fs.find = Mock(
@@ -443,7 +445,10 @@ async def test_single_file_destination_preserves_relative_name(
 
     entries = {
         "bucket/src": {"type": "directory"},
-        source: {"type": "file", "size": 14},
+        source: {
+            "type": "directory" if relative_source.endswith("/") else "file",
+            "size": 14,
+        },
     }
 
     if asynchronous:

@@ -21,6 +21,7 @@ from .implementations.local import LocalFileSystem, make_path_posix, trailing_se
 from .spec import AbstractBufferedFile, AbstractFileSystem
 from .utils import (
     _accepts_keyword,
+    _is_copy_directory,
     check_contained,
     glob_translate,
     is_exception,
@@ -596,7 +597,7 @@ class AsyncFileSystem(AbstractFileSystem):
                     p
                     for p in paths1
                     if (
-                        entries[p]["type"] != "directory"
+                        not _is_copy_directory(p, entries[p], self.sep)
                         if p in entries and "type" in entries[p]
                         else not (trailing_sep(p) or await self._isdir(p))
                     )
@@ -629,16 +630,19 @@ class AsyncFileSystem(AbstractFileSystem):
                 and isinstance(path2, str)
                 and not has_magic(path1)
                 and len(paths1) == 1
-                and entries.get(paths1[0], {}).get("type") == "file"
+                and "type" in entries.get(paths1[0], {})
+                and not _is_copy_directory(
+                    paths1[0], entries[paths1[0]], self.sep
+                )
             ):
-                root = self._strip_protocol(path1).rstrip("/")
-                prefix = root + "/"
+                root = self._strip_protocol(path1).rstrip(self.sep)
+                prefix = root + self.sep
                 if paths1[0].startswith(prefix):
                     relative = paths1[0][len(prefix) :]
-                    destination = path2.rstrip("/")
+                    destination = path2.rstrip(self.sep)
                     if exists:
-                        destination += "/" + root.rsplit("/", 1)[-1]
-                    paths2 = [destination + "/" + relative]
+                        destination += self.sep + root.rsplit(self.sep, 1)[-1]
+                    paths2 = [destination + self.sep + relative]
 
         batch_size = batch_size or self.batch_size
 
@@ -646,7 +650,9 @@ class AsyncFileSystem(AbstractFileSystem):
             self._copy_path(
                 p1,
                 p2,
-                is_directory=entries.get(p1, {}).get("type") == "directory",
+                is_directory=_is_copy_directory(
+                    p1, entries.get(p1, {}), self.sep
+                ),
                 **kwargs,
             )
             for p1, p2 in zip(paths1, paths2)

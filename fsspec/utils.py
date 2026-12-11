@@ -40,6 +40,15 @@ def _accepts_keyword(method, keyword):
     )
 
 
+def _is_copy_directory(path, info, sep="/"):
+    """Whether a recursive-copy entry is a directory rather than an object.
+
+    Some object-store backends report a slash-suffixed directory marker object
+    as a directory. Preserve that object during copies and moves.
+    """
+    return info.get("type") == "directory" and not path.endswith(sep)
+
+
 def _unquote_userinfo(value: str) -> str:
     # Percent-decode userinfo; keep the raw value on any decode error (all-or-nothing).
     try:
