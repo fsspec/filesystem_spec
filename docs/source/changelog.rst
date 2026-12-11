@@ -26,6 +26,8 @@ Enhancements
 
 Fixes
 
+- Flush cached writers before pickling so resumed writes preserve buffered data.
+
 - Honor encoding, error handling and newline options in cached batch text reads,
   closing earlier readers if opening the batch fails.
 
