@@ -45,6 +45,9 @@ Fixes
 - Allow listing cache items and values with bounded LRU caching (#2419).
 - Read committed FTP files at their original paths inside transactions (#2463).
 - Raise ``FileExistsError`` when ``FTPFileSystem.makedirs`` targets an existing file, even with ``exist_ok=True``.
+- Keep a path from a list in ``open_files``/``get_fs_token_paths`` when it contains
+  glob characters but matches nothing as a pattern and exists as written, such as
+  ``file[1].csv`` or an S3 key with ``?versionId=`` (#1439).
 
 - Remove custom request headers on cross-origin HTTP redirects to avoid forwarding credentials to another host (#2206).
 
