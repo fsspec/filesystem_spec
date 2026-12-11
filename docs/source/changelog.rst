@@ -26,6 +26,8 @@ Enhancements
 
 Fixes
 
+- Refresh reference filesystem directory listings after ``pipe_file`` writes.
+
 - Honor encoding, error handling and newline options in cached batch text reads,
   closing earlier readers if opening the batch fails.
 
