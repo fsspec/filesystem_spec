@@ -26,6 +26,9 @@ Enhancements
 
 Fixes
 
+- Resolve TAR hard-link chains with repeated member names without mistaking
+  distinct headers for a cycle, preserving target sizes and ranged reads.
+
 - Honor encoding, error handling and newline options in cached batch text reads,
   closing earlier readers if opening the batch fails.
 
