@@ -6,6 +6,8 @@ Dev
 
 Enhancements
 
+- Avoid building file metadata for name-only ``MemoryFileSystem.ls`` directory listings.
+
 - Strip the protocol from ``LocalFileSystem`` paths without building every
   prefix on each call, so ``ls`` and other local path operations are faster.
 

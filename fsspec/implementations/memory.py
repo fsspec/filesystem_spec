@@ -205,25 +205,26 @@ class MemoryFileSystem(AbstractFileSystem):
                     filelike = self.store.get(p2)
                     if filelike is None:
                         continue  # removed since the keys were snapshotted
-                    out.append(
-                        {
-                            "name": p2,
-                            "size": filelike.size,
-                            "type": "file",
-                            "created": filelike.created.timestamp(),
-                        }
-                    )
+                    if detail:
+                        out.append(
+                            {
+                                "name": p2,
+                                "size": filelike.size,
+                                "type": "file",
+                                "created": filelike.created.timestamp(),
+                            }
+                        )
+                    else:
+                        out.append(p2)
                 elif len(p2) > len(starter):
                     # implied child directory
                     ppath = starter + p2[len(starter) :].split("/", 1)[0]
                     if ppath not in paths:
                         out = out or []
                         out.append(
-                            {
-                                "name": ppath,
-                                "size": 0,
-                                "type": "directory",
-                            }
+                            {"name": ppath, "size": 0, "type": "directory"}
+                            if detail
+                            else ppath
                         )
                         paths.add(ppath)
         for p2 in self.pseudo_dirs:
@@ -231,13 +232,21 @@ class MemoryFileSystem(AbstractFileSystem):
                 if "/" not in p2[len(starter) :]:
                     # exact child pdir
                     if p2 not in paths:
-                        out.append({"name": p2, "size": 0, "type": "directory"})
+                        out.append(
+                            {"name": p2, "size": 0, "type": "directory"}
+                            if detail
+                            else p2
+                        )
                         paths.add(p2)
                 else:
                     # directory implied by deeper pdir
                     ppath = starter + p2[len(starter) :].split("/", 1)[0]
                     if ppath not in paths:
-                        out.append({"name": ppath, "size": 0, "type": "directory"})
+                        out.append(
+                            {"name": ppath, "size": 0, "type": "directory"}
+                            if detail
+                            else ppath
+                        )
                         paths.add(ppath)
         if not out:
             if path in self.pseudo_dirs:
@@ -246,7 +255,7 @@ class MemoryFileSystem(AbstractFileSystem):
             raise FileNotFoundError(path)
         if detail:
             return out
-        return sorted([f["name"] for f in out])
+        return sorted(out)
 
     def mkdir(self, path, create_parents=True, **kwargs):
         path = self._strip_protocol(path)

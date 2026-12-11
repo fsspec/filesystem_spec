@@ -233,6 +233,91 @@ def test_strip(m):
     assert m._strip_protocol("/b/c/") == "/b/c"
 
 
+def test_ls_names_do_not_read_metadata(m):
+    m.pipe_file("/data/a", b"a")
+    m.pipe_file("/data/sub/b", b"b")
+
+    class NoMetadata:
+        @property
+        def size(self):
+            raise AssertionError("size read")
+
+        @property
+        def created(self):
+            raise AssertionError("created read")
+
+    m.store["/data/a"] = NoMetadata()
+    assert m.ls("/data", detail=False) == ["/data/a", "/data/sub"]
+
+
+def test_ls_names_skip_file_removed_after_key_snapshot():
+    shared_store = MemoryFileSystem.store
+    shared_before = shared_store.copy()
+    fs = MemoryFileSystem(global_store=False, skip_instance_cache=True)
+    assert fs.store is not shared_store
+    fs.pipe_file("/data/a", b"a")
+    fs.pipe_file("/data/b", b"b")
+
+    class DeletingStore(dict):
+        def get(self, key, default=None):
+            if key == "/data/b":
+                self.pop(key, None)
+            return super().get(key, default)
+
+    fs.store = DeletingStore(fs.store)
+    assert fs.ls("/data", detail=False) == ["/data/a"]
+    assert "/data/b" not in fs.store
+    assert shared_store == shared_before
+
+
+def test_ls_names_preserve_listing_semantics(m):
+    m.mkdir("/alpha/empty")
+    m.mkdir("/alpha/explicit")
+    m.pipe_file("/alpha/explicit/child", b"x")
+    m.pipe_file("/alpha/implied/child", b"x")
+    m.pipe_file("/alpha/z", b"zzz")
+    m.pipe_file("/alpha/a", b"a")
+    # Preserve the historical output for a file and pseudo-directory collision.
+    m.pseudo_dirs.append("/alpha/a")
+
+    expected = [
+        "/alpha/a",
+        "/alpha/a",
+        "/alpha/empty",
+        "/alpha/explicit",
+        "/alpha/implied",
+        "/alpha/z",
+    ]
+    detail = m.ls("/alpha", detail=True)
+    assert m.ls("memory:///alpha/", detail=False) == expected
+    assert m.ls("/alpha", detail=False) == sorted(entry["name"] for entry in detail)
+    assert [entry["type"] for entry in detail if entry["name"] == "/alpha/a"] == [
+        "file",
+        "directory",
+    ]
+    assert next(entry for entry in detail if entry["name"] == "/alpha/z")["size"] == 3
+    assert m.ls("/", detail=False) == ["/alpha"]
+    assert m.ls("/alpha/empty", detail=False) == []
+    assert m.ls("/alpha/z", detail=False) == ["/alpha/z"]
+    assert m.ls("/alpha/z", detail=True)[0]["size"] == 3
+    with pytest.raises(FileNotFoundError):
+        m.ls("/missing", detail=False)
+
+
+def test_ls_names_respect_transaction_visibility(m):
+    m.pipe("/data/existing", b"x")
+    with m.transaction:
+        m.pipe("/data/committed", b"y")
+        assert m.ls("/data", detail=False) == ["/data/existing"]
+    assert m.ls("/data", detail=False) == ["/data/committed", "/data/existing"]
+
+    with pytest.raises(RuntimeError), m.transaction:
+        m.pipe("/data/discarded", b"z")
+        assert "/data/discarded" not in m.ls("/data", detail=False)
+        raise RuntimeError("roll back")
+    assert m.ls("/data", detail=False) == ["/data/committed", "/data/existing"]
+
+
 def test_ls(m):
     m.mkdir("/dir")
     m.mkdir("/dir/dir1")
