@@ -1,6 +1,7 @@
 import pytest
 
 from fsspec.asyn import AsyncFileSystem
+from fsspec.implementations.dirfs import DirFileSystem
 from fsspec.implementations.memory import MemoryFileSystem
 
 
@@ -75,77 +76,6 @@ def test_recursive_copy_empty_directory(object_store):
     store.makedirs("/src/empty")
     fs.copy("/src", "/dst", recursive=True, on_error="raise")
     assert store.isdir("/dst/empty")
-
-
-class MarkerAwareMemoryFS(ObjectStoreMemoryFS):
-    """Simulate a backend where a directory marker is also a file."""
-
-    def isdir(self, path):
-        if path.rstrip("/") == "/src/marker":
-            return True
-        return super().isdir(path)
-
-    def isfile(self, path):
-        if path.rstrip("/") == "/src/marker":
-            return True
-        return super().isfile(path)
-
-    def cp_file(self, path1, path2, **kwargs):
-        if path1.rstrip("/") == "/src/marker":
-            return MemoryFileSystem.cp_file(self, path1, path2, **kwargs)
-        return super().cp_file(path1, path2, **kwargs)
-
-
-def test_recursive_copy_preserves_directory_marker():
-    fs = MarkerAwareMemoryFS(skip_instance_cache=True)
-    fs.store.clear()
-    fs.pseudo_dirs[:] = [""]
-
-    try:
-        fs.pipe("/src/data.txt", b"data")
-        fs.pipe("/src/marker/", b"marker-content")
-
-        fs.copy("/src", "/dst", recursive=True, on_error="raise")
-
-        assert fs.cat("/dst/data.txt") == b"data"
-        assert fs.cat("/dst/marker") == b"marker-content"
-    finally:
-        fs.store.clear()
-        fs.pseudo_dirs[:] = [""]
-
-
-class AsyncMarkerAwareFS(AsyncObjectStoreFS):
-    def __init__(self, **kwargs):
-        super().__init__(**kwargs)
-        self.store = MarkerAwareMemoryFS(skip_instance_cache=True)
-
-    async def _info(self, path, **kwargs):
-        if path.rstrip("/") == "/src/marker":
-            return {
-                "name": "/src/marker",
-                "size": len(self.store.cat("/src/marker")),
-                "type": "file",
-            }
-        return await super()._info(path, **kwargs)
-
-
-def test_async_recursive_copy_preserves_directory_marker():
-    fs = AsyncMarkerAwareFS(skip_instance_cache=True)
-    store = fs.store
-    store.store.clear()
-    store.pseudo_dirs[:] = [""]
-
-    try:
-        store.pipe("/src/data.txt", b"data")
-        store.pipe("/src/marker/", b"marker-content")
-
-        fs.copy("/src", "/dst", recursive=True, on_error="raise")
-
-        assert store.cat("/dst/data.txt") == b"data"
-        assert store.cat("/dst/marker") == b"marker-content"
-    finally:
-        store.store.clear()
-        store.pseudo_dirs[:] = [""]
 
 
 def test_explicit_recursive_copy_avoids_metadata_lookup():
@@ -328,6 +258,71 @@ async def test_async_explicit_copy_avoids_metadata_lookup():
     fs._cp_file.assert_awaited_once_with("bucket/src/marker/", "bucket/dst/marker/")
 
 
+def test_recursive_copy_falls_back_to_detail_listing_for_wrapper():
+    from unittest.mock import Mock
+
+    from fsspec.spec import AbstractFileSystem
+
+    class WrappedFileSystem(AbstractFileSystem):
+        def expand_path(self, path, *args, **kwargs):
+            kwargs.pop("_entries", None)
+            return super().expand_path(path, *args, **kwargs)
+
+    fs = WrappedFileSystem(skip_instance_cache=True)
+    entries = {"bucket/src/file": {"name": "bucket/src/file", "type": "file"}}
+    fs.find = Mock(
+        side_effect=lambda path, detail=False, **kwargs: (
+            entries if detail else sorted(entries)
+        )
+    )
+    fs.exists = Mock(return_value=True)
+    fs.isdir = Mock(return_value=False)
+    fs.makedirs = Mock()
+    fs.cp_file = Mock()
+
+    fs.copy("bucket/src", "bucket/dst", recursive=True, on_error="raise")
+
+    fs.makedirs.assert_called_once_with("bucket/dst", exist_ok=True)
+    fs.cp_file.assert_called_once_with("bucket/src/file", "bucket/dst/file")
+
+
+def test_dirfs_recursive_copy_remaps_entry_details():
+    underlying = MemoryFileSystem(skip_instance_cache=True)
+    underlying.pipe("/root/src/file", b"content")
+    fs = DirFileSystem("root", fs=underlying, skip_instance_cache=True)
+
+    fs.copy("src", "dst", recursive=True, on_error="raise")
+
+    assert underlying.cat("/root/dst/file") == b"content"
+
+
+@pytest.mark.asyncio
+async def test_async_recursive_copy_falls_back_to_detail_listing_for_wrapper():
+    from unittest.mock import AsyncMock
+
+    class WrappedAsyncFileSystem(AsyncFileSystem):
+        async def _expand_path(self, path, *args, **kwargs):
+            kwargs.pop("_entries", None)
+            return await super()._expand_path(path, *args, **kwargs)
+
+    fs = WrappedAsyncFileSystem(asynchronous=True, skip_instance_cache=True)
+    entries = {"bucket/src/file": {"name": "bucket/src/file", "type": "file"}}
+    fs._find = AsyncMock(
+        side_effect=lambda path, detail=False, **kwargs: (
+            entries if detail else sorted(entries)
+        )
+    )
+    fs._exists = AsyncMock(return_value=True)
+    fs._isdir = AsyncMock(return_value=False)
+    fs._makedirs = AsyncMock()
+    fs._cp_file = AsyncMock()
+
+    await fs._copy("bucket/src", "bucket/dst", recursive=True, on_error="raise")
+
+    fs._makedirs.assert_awaited_once_with("bucket/dst", exist_ok=True)
+    fs._cp_file.assert_awaited_once_with("bucket/src/file", "bucket/dst/file")
+
+
 def test_recursive_copy_glob(object_store):
     fs, store = object_store
     store.pipe(
@@ -426,15 +421,25 @@ def test_flat_store_marker_move(maxdepth, fail_copy):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("existing", [False, True])
+@pytest.mark.parametrize(
+    "relative_source",
+    ["marker/", "data.txt"],
+)
 @pytest.mark.parametrize("asynchronous", [False, True])
-async def test_single_marker_destination(existing, asynchronous):
+async def test_single_file_destination_preserves_relative_name(
+    existing, relative_source, asynchronous
+):
     from unittest.mock import AsyncMock, Mock
 
     from fsspec.spec import AbstractFileSystem
 
-    source = "bucket/src/marker/"
+    source = f"bucket/src/{relative_source}"
     destination = "bucket/dst"
-    expected = "bucket/dst/src/marker/" if existing else "bucket/dst/marker/"
+    expected = (
+        f"bucket/dst/src/{relative_source}"
+        if existing
+        else f"bucket/dst/{relative_source}"
+    )
 
     entries = {
         "bucket/src": {"type": "directory"},

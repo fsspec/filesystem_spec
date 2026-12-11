@@ -20,6 +20,7 @@ from .exceptions import FSTimeoutError
 from .implementations.local import LocalFileSystem, make_path_posix, trailing_sep
 from .spec import AbstractBufferedFile, AbstractFileSystem
 from .utils import (
+    _accepts_keyword,
     check_contained,
     glob_translate,
     is_exception,
@@ -561,14 +562,34 @@ class AsyncFileSystem(AbstractFileSystem):
         else:
             path1 = stringify_path(path1)
             source_is_str = isinstance(path1, str)
-            if recursive and type(self)._expand_path is AsyncFileSystem._expand_path:
-                paths1 = await self._expand_path(
-                    path1, maxdepth=maxdepth, recursive=True, _entries=entries
-                )
-            else:
-                paths1 = await self._expand_path(
-                    path1, maxdepth=maxdepth, recursive=recursive
-                )
+            expand_kwargs = {}
+            if recursive and _accepts_keyword(self._expand_path, "_entries"):
+                expand_kwargs["_entries"] = entries
+            paths1 = await self._expand_path(
+                path1,
+                maxdepth=maxdepth,
+                recursive=recursive,
+                **expand_kwargs,
+            )
+            if recursive and source_is_str and not has_magic(path1):
+                root = self._strip_protocol(path1).rstrip(self.sep)
+                prefix = root + self.sep if root else ""
+                if (
+                    root in paths1
+                    and root not in entries
+                    and any(p != root and p.startswith(prefix) for p in paths1)
+                ):
+                    entries[root] = {"name": root, "type": "directory"}
+                if any(p not in entries for p in paths1):
+                    details = await self._find(
+                        root,
+                        maxdepth=maxdepth,
+                        withdirs=True,
+                        detail=True,
+                    )
+                    entries.update(details)
+                if root in paths1 and root not in entries and await self._isdir(root):
+                    entries[root] = {"name": root, "type": "directory"}
             if source_is_str and (not recursive or maxdepth is not None):
                 # Non-recursive glob does not copy directories
                 paths1 = [
@@ -599,8 +620,8 @@ class AsyncFileSystem(AbstractFileSystem):
                 flatten=not source_is_str,
             )
 
-            # Preserve the relative name of a lone slash-suffixed object
-            # when a depth-limited recursive copy filters out directories.
+            # Preserve the relative name of a lone file when a depth-limited
+            # recursive copy filters out directories.
             if (
                 recursive
                 and maxdepth is not None
@@ -608,7 +629,6 @@ class AsyncFileSystem(AbstractFileSystem):
                 and isinstance(path2, str)
                 and not has_magic(path1)
                 and len(paths1) == 1
-                and trailing_sep(paths1[0])
                 and entries.get(paths1[0], {}).get("type") == "file"
             ):
                 root = self._strip_protocol(path1).rstrip("/")

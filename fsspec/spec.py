@@ -17,6 +17,7 @@ from .config import apply_config, conf
 from .dircache import DirCache
 from .transaction import Transaction
 from .utils import (
+    _accepts_keyword,
     _unstrip_protocol,
     check_contained,
     glob_translate,
@@ -1278,14 +1279,36 @@ class AbstractFileSystem(metaclass=_Cached):
 
             path1 = stringify_path(path1)
             source_is_str = isinstance(path1, str)
-            if recursive and type(self).expand_path is AbstractFileSystem.expand_path:
-                paths1 = self.expand_path(
-                    path1, recursive=True, maxdepth=maxdepth, _entries=entries, **kwargs
-                )
-            else:
-                paths1 = self.expand_path(
-                    path1, recursive=recursive, maxdepth=maxdepth, **kwargs
-                )
+            expand_kwargs = {}
+            if recursive and _accepts_keyword(self.expand_path, "_entries"):
+                expand_kwargs["_entries"] = entries
+            paths1 = self.expand_path(
+                path1,
+                recursive=recursive,
+                maxdepth=maxdepth,
+                **expand_kwargs,
+                **kwargs,
+            )
+            if recursive and source_is_str and not has_magic(path1):
+                root = self._strip_protocol(path1).rstrip(self.sep)
+                prefix = root + self.sep if root else ""
+                if (
+                    root in paths1
+                    and root not in entries
+                    and any(p != root and p.startswith(prefix) for p in paths1)
+                ):
+                    entries[root] = {"name": root, "type": "directory"}
+                if any(p not in entries for p in paths1):
+                    details = self.find(
+                        root,
+                        maxdepth=maxdepth,
+                        withdirs=True,
+                        detail=True,
+                        **kwargs,
+                    )
+                    entries.update(details)
+                if root in paths1 and root not in entries and self.isdir(root):
+                    entries[root] = {"name": root, "type": "directory"}
             if source_is_str and (not recursive or maxdepth is not None):
                 # Non-recursive glob does not copy directories
                 paths1 = [
@@ -1316,8 +1339,8 @@ class AbstractFileSystem(metaclass=_Cached):
                 flatten=not source_is_str,
             )
 
-            # Preserve the relative name of a lone slash-suffixed object
-            # when a depth-limited recursive copy filters out directories.
+            # Preserve the relative name of a lone file when a depth-limited
+            # recursive copy filters out directories.
             if (
                 recursive
                 and maxdepth is not None
@@ -1325,7 +1348,6 @@ class AbstractFileSystem(metaclass=_Cached):
                 and isinstance(path2, str)
                 and not has_magic(path1)
                 and len(paths1) == 1
-                and trailing_sep(paths1[0])
                 and entries.get(paths1[0], {}).get("type") == "file"
             ):
                 root = self._strip_protocol(path1).rstrip("/")
@@ -1456,15 +1478,35 @@ class AbstractFileSystem(metaclass=_Cached):
             if recursive and maxdepth is not None:
                 # copy only reaches maxdepth, so only remove what it copied
                 entries = {}
-                if type(self).expand_path is AbstractFileSystem.expand_path:
-                    paths = self.expand_path(
-                        path1,
-                        recursive=True,
-                        maxdepth=maxdepth,
-                        _entries=entries,
-                    )
-                else:
-                    paths = self.expand_path(path1, recursive=True, maxdepth=maxdepth)
+                expand_kwargs = {}
+                if _accepts_keyword(self.expand_path, "_entries"):
+                    expand_kwargs["_entries"] = entries
+                paths = self.expand_path(
+                    path1,
+                    recursive=True,
+                    maxdepth=maxdepth,
+                    **expand_kwargs,
+                )
+                if isinstance(path1, str) and not has_magic(path1):
+                    root = self._strip_protocol(path1).rstrip(self.sep)
+                    prefix = root + self.sep if root else ""
+                    if (
+                        root in paths
+                        and root not in entries
+                        and any(p != root and p.startswith(prefix) for p in paths)
+                    ):
+                        entries[root] = {"name": root, "type": "directory"}
+                    if any(p not in entries for p in paths):
+                        entries.update(
+                            self.find(
+                                root,
+                                maxdepth=maxdepth,
+                                withdirs=True,
+                                detail=True,
+                            )
+                        )
+                    if root in paths and root not in entries and self.isdir(root):
+                        entries[root] = {"name": root, "type": "directory"}
                 dirs = [
                     p
                     for p in paths
