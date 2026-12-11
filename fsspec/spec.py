@@ -17,6 +17,8 @@ from .config import apply_config, conf
 from .dircache import DirCache
 from .transaction import Transaction
 from .utils import (
+    _accepts_keyword,
+    _is_copy_directory,
     _unstrip_protocol,
     check_contained,
     glob_translate,
@@ -1244,7 +1246,9 @@ class AbstractFileSystem(metaclass=_Cached):
         elif on_error is None:
             on_error = "raise"
 
-        if isinstance(path1, list) and isinstance(path2, list):
+        entries = {}
+        explicit_paths = isinstance(path1, list) and isinstance(path2, list)
+        if explicit_paths:
             # No need to expand paths when both source and destination
             # are provided as lists
             paths1 = path1
@@ -1254,12 +1258,47 @@ class AbstractFileSystem(metaclass=_Cached):
 
             path1 = stringify_path(path1)
             source_is_str = isinstance(path1, str)
+            expand_kwargs = {}
+            if recursive and _accepts_keyword(self.expand_path, "_entries"):
+                expand_kwargs["_entries"] = entries
             paths1 = self.expand_path(
-                path1, recursive=recursive, maxdepth=maxdepth, **kwargs
+                path1,
+                recursive=recursive,
+                maxdepth=maxdepth,
+                **expand_kwargs,
+                **kwargs,
             )
+            if recursive and source_is_str and not has_magic(path1):
+                root = self._strip_protocol(path1).rstrip(self.sep)
+                prefix = root + self.sep if root else ""
+                if (
+                    root in paths1
+                    and root not in entries
+                    and any(p != root and p.startswith(prefix) for p in paths1)
+                ):
+                    entries[root] = {"name": root, "type": "directory"}
+                if any(p not in entries for p in paths1):
+                    details = self.find(
+                        root,
+                        maxdepth=maxdepth,
+                        withdirs=True,
+                        detail=True,
+                        **kwargs,
+                    )
+                    entries.update(details)
+                if root in paths1 and root not in entries and self.isdir(root):
+                    entries[root] = {"name": root, "type": "directory"}
             if source_is_str and (not recursive or maxdepth is not None):
                 # Non-recursive glob does not copy directories
-                paths1 = [p for p in paths1 if not (trailing_sep(p) or self.isdir(p))]
+                paths1 = [
+                    p
+                    for p in paths1
+                    if (
+                        not _is_copy_directory(p, entries[p], self.sep)
+                        if p in entries and "type" in entries[p]
+                        else not (trailing_sep(p) or self.isdir(p))
+                    )
+                ]
                 if not paths1:
                     return
 
@@ -1279,9 +1318,41 @@ class AbstractFileSystem(metaclass=_Cached):
                 flatten=not source_is_str,
             )
 
+            # Preserve the relative name of a lone file when a depth-limited
+            # recursive copy filters out directories.
+            if (
+                recursive
+                and maxdepth is not None
+                and source_is_str
+                and isinstance(path2, str)
+                and not has_magic(path1)
+                and len(paths1) == 1
+                and "type" in entries.get(paths1[0], {})
+                and not _is_copy_directory(
+                    paths1[0], entries[paths1[0]], self.sep
+                )
+            ):
+                root = self._strip_protocol(path1).rstrip(self.sep)
+                prefix = root + self.sep
+                if paths1[0].startswith(prefix):
+                    relative = paths1[0][len(prefix) :]
+                    destination = path2.rstrip(self.sep)
+                    if exists:
+                        destination += self.sep + root.rsplit(self.sep, 1)[-1]
+                    paths2 = [destination + self.sep + relative]
+
         for p1, p2 in zip(paths1, paths2):
             try:
-                self.cp_file(p1, p2, **kwargs)
+                if (
+                    recursive
+                    and not explicit_paths
+                    and _is_copy_directory(
+                        p1, entries.get(p1, {}), self.sep
+                    )
+                ):
+                    self.makedirs(p2, exist_ok=True)
+                else:
+                    self.cp_file(p1, p2, **kwargs)
             except FileNotFoundError:
                 if on_error == "raise":
                     raise
@@ -1293,6 +1364,8 @@ class AbstractFileSystem(metaclass=_Cached):
         maxdepth=None,
         assume_literal=False,
         withdirs=True,
+        *,
+        _entries=None,
         **kwargs,
     ):
         """Turn one or more globs or directories into a list of all matching paths
@@ -1310,24 +1383,31 @@ class AbstractFileSystem(metaclass=_Cached):
 
         if isinstance(path, (str, os.PathLike)):
             out = self.expand_path(
-                [path], recursive, maxdepth, withdirs=withdirs, **kwargs
+                [path],
+                recursive,
+                maxdepth,
+                withdirs=withdirs,
+                **({"_entries": _entries} if _entries is not None else {}),
+                **kwargs,
             )
         else:
             out = set()
             path = [self._strip_protocol(p) for p in path]
             for p in path:
                 if not assume_literal and has_magic(p):
-                    if not withdirs:
-                        matches = self.glob(p, maxdepth=maxdepth, detail=True, **kwargs)
-                        bit = set(matches)
-                        out |= {
-                            m
-                            for m, info in matches.items()
-                            if info["type"] != "directory"
-                        }
-                    else:
+                    if _entries is None and withdirs:
                         bit = set(self.glob(p, maxdepth=maxdepth, **kwargs))
                         out |= bit
+                    else:
+                        found = self.glob(p, maxdepth=maxdepth, detail=True, **kwargs)
+                        if _entries is not None:
+                            _entries.update(found)
+                        bit = set(found)
+                        out |= {
+                            name
+                            for name, info in found.items()
+                            if withdirs or info["type"] != "directory"
+                        }
                     if recursive:
                         # glob call above expanded one depth so if maxdepth is defined
                         # then decrement it in expand_path call below. If it is zero
@@ -1341,26 +1421,39 @@ class AbstractFileSystem(metaclass=_Cached):
                                 maxdepth=maxdepth - 1 if maxdepth is not None else None,
                                 assume_literal=True,
                                 withdirs=withdirs,
+                                **({"_entries": _entries} if _entries is not None else {}),
                                 **kwargs,
                             )
                         )
                     continue
                 elif recursive:
-                    rec = set(
-                        self.find(
+                    if _entries is None:
+                        rec = set(
+                            self.find(
+                                p,
+                                maxdepth=maxdepth,
+                                withdirs=withdirs,
+                                detail=False,
+                                **kwargs,
+                            )
+                        )
+                    else:
+                        found = self.find(
                             p,
                             maxdepth=maxdepth,
                             withdirs=withdirs,
-                            detail=False,
+                            detail=True,
                             **kwargs,
                         )
-                    )
+                        for name, info in found.items():
+                            _entries.setdefault(name, info)
+                        rec = set(found)
                     out |= rec
                 if p not in out and (
                     recursive is False
                     or (self.exists(p) if withdirs else self.isfile(p))
                 ):
-                    # should only check once, for the root
+                    # should only check once for the root
                     out.add(p)
         if not out:
             raise FileNotFoundError(path)
@@ -1393,8 +1486,45 @@ class AbstractFileSystem(metaclass=_Cached):
                 path1, path2 = list(sources), list(targets)
             if recursive and maxdepth is not None:
                 # copy only reaches maxdepth, so only remove what it copied
-                paths = self.expand_path(path1, recursive=True, maxdepth=maxdepth)
-                dirs = [p for p in paths if self.isdir(p)]
+                entries = {}
+                expand_kwargs = {}
+                if _accepts_keyword(self.expand_path, "_entries"):
+                    expand_kwargs["_entries"] = entries
+                paths = self.expand_path(
+                    path1,
+                    recursive=True,
+                    maxdepth=maxdepth,
+                    **expand_kwargs,
+                )
+                if isinstance(path1, str) and not has_magic(path1):
+                    root = self._strip_protocol(path1).rstrip(self.sep)
+                    prefix = root + self.sep if root else ""
+                    if (
+                        root in paths
+                        and root not in entries
+                        and any(p != root and p.startswith(prefix) for p in paths)
+                    ):
+                        entries[root] = {"name": root, "type": "directory"}
+                    if any(p not in entries for p in paths):
+                        entries.update(
+                            self.find(
+                                root,
+                                maxdepth=maxdepth,
+                                withdirs=True,
+                                detail=True,
+                            )
+                        )
+                    if root in paths and root not in entries and self.isdir(root):
+                        entries[root] = {"name": root, "type": "directory"}
+                dirs = [
+                    p
+                    for p in paths
+                    if (
+                        _is_copy_directory(p, entries[p], self.sep)
+                        if p in entries and "type" in entries[p]
+                        else self.isdir(p)
+                    )
+                ]
                 files = [p for p in paths if p not in dirs]
             # explicitly raise exception to prevent data corruption
             self.copy(
