@@ -1367,7 +1367,14 @@ class AbstractFileSystem(metaclass=_Cached):
         return sorted(out)
 
     def mv(self, path1, path2, recursive=False, maxdepth=None, **kwargs):
-        """Move file(s) from one location to another"""
+        """Move file(s) from one location to another.
+
+        The default implementation copies to the destination before removing
+        the source. Backends can override this with a native move or rename.
+        Whether an existing destination is replaced, and whether the move is
+        atomic, depends on the backend. Do not rely on a uniform overwrite
+        behavior when moving between different kinds of filesystems.
+        """
         same = path1 == path2
         if isinstance(path1, str) and isinstance(path2, str):
             # Compare what the paths refer to, not how they are spelled: a copy
