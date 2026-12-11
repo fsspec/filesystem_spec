@@ -720,7 +720,18 @@ class AsyncFileSystem(AbstractFileSystem):
     async def _cat(
         self, path, recursive=False, on_error="raise", batch_size=None, **kwargs
     ):
-        paths = await self._expand_path(path, recursive=recursive)
+        # a recursive expansion lists the directories too, which have no contents
+        try:
+            paths = await self._expand_path(
+                path, recursive=recursive, withdirs=not recursive
+            )
+        except FileNotFoundError:
+            if not recursive:
+                raise
+            # nothing was found: either the path holds no files, or it is not
+            # there at all, and only the second is an error
+            await self._expand_path(path, recursive=True)
+            return {}
         coros = [self._cat_file(path, **kwargs) for path in paths]
         batch_size = batch_size or self.batch_size
         out = await _run_coros_in_chunks(
@@ -1185,6 +1196,7 @@ class AsyncFileSystem(AbstractFileSystem):
         recursive=False,
         maxdepth=None,
         assume_literal=False,
+        withdirs=True,
         *,
         _entries=None,
     ):
@@ -1196,20 +1208,27 @@ class AsyncFileSystem(AbstractFileSystem):
                 [path],
                 recursive,
                 maxdepth,
+                withdirs=withdirs,
                 **({"_entries": _entries} if _entries is not None else {}),
             )
         else:
             out = set()
             path = [self._strip_protocol(p) for p in path]
-            for p in path:  # can gather here
+            for p in path:
                 if not assume_literal and has_magic(p):
-                    if _entries is None:
+                    if _entries is None and withdirs:
                         bit = set(await self._glob(p, maxdepth=maxdepth))
+                        out |= bit
                     else:
                         found = await self._glob(p, maxdepth=maxdepth, detail=True)
-                        _entries.update(found)
+                        if _entries is not None:
+                            _entries.update(found)
                         bit = set(found)
-                    out |= bit
+                        out |= {
+                            name
+                            for name, info in found.items()
+                            if withdirs or info["type"] != "directory"
+                        }
                     if recursive:
                         # glob call above expanded one depth so if maxdepth is defined
                         # then decrement it in expand_path call below. If it is zero
@@ -1222,27 +1241,36 @@ class AsyncFileSystem(AbstractFileSystem):
                                 recursive=recursive,
                                 maxdepth=maxdepth - 1 if maxdepth is not None else None,
                                 assume_literal=True,
-                                **(
-                                    {"_entries": _entries}
-                                    if _entries is not None
-                                    else {}
-                                ),
+                                withdirs=withdirs,
+                                **({"_entries": _entries} if _entries is not None else {}),
                             )
                         )
                     continue
                 elif recursive:
                     if _entries is None:
-                        rec = set(await self._find(p, maxdepth=maxdepth, withdirs=True))
+                        rec = set(
+                            await self._find(
+                                p,
+                                maxdepth=maxdepth,
+                                withdirs=withdirs,
+                            )
+                        )
                     else:
                         found = await self._find(
-                            p, maxdepth=maxdepth, withdirs=True, detail=True
+                            p,
+                            maxdepth=maxdepth,
+                            withdirs=withdirs,
+                            detail=True,
                         )
                         for name, info in found.items():
                             _entries.setdefault(name, info)
                         rec = set(found)
                     out |= rec
-                if p not in out and (recursive is False or (await self._exists(p))):
-                    # should only check once, for the root
+                if p not in out and (
+                    recursive is False
+                    or (await (self._exists(p) if withdirs else self._isfile(p)))
+                ):
+                    # should only check once for the root
                     out.add(p)
         if not out:
             raise FileNotFoundError(path)

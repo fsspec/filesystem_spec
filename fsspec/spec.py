@@ -901,40 +901,7 @@ class AbstractFileSystem(metaclass=_Cached):
         """
         # explicitly set buffering off?
         with self.open(path, "rb", **kwargs) as f:
-            # A negative start or end counts back from the file length. Only
-            # fsspec's own file classes expose `.size`; a plain file (e.g. from
-            # the caching filesystems) does not, so measure with a seek instead.
-            needs_size = (start is not None and start < 0) or (
-                end is not None and end < 0
-            )
-            size = None
-            seeked_for_size = False
-            if needs_size:
-                size = getattr(f, "size", None)
-                if size is None:
-                    size = f.seek(0, 2)
-                    seeked_for_size = True
-            if start is not None:
-                if start >= 0:
-                    f.seek(start)
-                else:
-                    f.seek(max(0, size + start))
-            elif seeked_for_size:
-                # measuring the size above moved the cursor to the end; with no
-                # start given, put it back so the read begins at the start. When
-                # .size was used instead, or nothing was measured, the cursor
-                # is untouched, as before, so a plain full read still works
-                # on non-seekable files.
-                f.seek(0)
-            if end is not None:
-                if end < 0:
-                    # a negative end counts back from the end, as the start
-                    # does, and clamps at the start of the file
-                    end = max(0, size + end)
-                # a range that ends at or before where it starts is empty; a
-                # negative length would instead mean "read to the end"
-                return f.read(max(0, end - f.tell()))
-            return f.read()
+            return _read_range(f, start, end)
 
     def pipe_file(self, path, value, mode="overwrite", **kwargs):
         """Set the bytes of given file"""
@@ -1022,7 +989,18 @@ class AbstractFileSystem(metaclass=_Cached):
         dict of {path: contents} if there are multiple paths
         or the path has been otherwise expanded
         """
-        paths = self.expand_path(path, recursive=recursive, **kwargs)
+        # a recursive expansion lists the directories too, which have no contents
+        try:
+            paths = self.expand_path(
+                path, recursive=recursive, withdirs=not recursive, **kwargs
+            )
+        except FileNotFoundError:
+            if not recursive:
+                raise
+            # nothing was found: either the path holds no files, or it is not
+            # there at all, and only the second is an error
+            self.expand_path(path, recursive=True, **kwargs)
+            return {}
         if (
             len(paths) > 1
             or isinstance(path, list)
@@ -1385,12 +1363,17 @@ class AbstractFileSystem(metaclass=_Cached):
         recursive=False,
         maxdepth=None,
         assume_literal=False,
+        withdirs=True,
         *,
         _entries=None,
         **kwargs,
     ):
         """Turn one or more globs or directories into a list of all matching paths
         to files or directories.
+
+        With ``withdirs=False``, directories are left out of the result. The
+        listings that do the expansion already know which entries are directories,
+        so this costs nothing beyond what the expansion does anyway.
 
         kwargs are passed to ``glob`` or ``find``, which may in turn call ``ls``
         """
@@ -1403,6 +1386,7 @@ class AbstractFileSystem(metaclass=_Cached):
                 [path],
                 recursive,
                 maxdepth,
+                withdirs=withdirs,
                 **({"_entries": _entries} if _entries is not None else {}),
                 **kwargs,
             )
@@ -1411,13 +1395,19 @@ class AbstractFileSystem(metaclass=_Cached):
             path = [self._strip_protocol(p) for p in path]
             for p in path:
                 if not assume_literal and has_magic(p):
-                    if _entries is None:
+                    if _entries is None and withdirs:
                         bit = set(self.glob(p, maxdepth=maxdepth, **kwargs))
+                        out |= bit
                     else:
                         found = self.glob(p, maxdepth=maxdepth, detail=True, **kwargs)
-                        _entries.update(found)
+                        if _entries is not None:
+                            _entries.update(found)
                         bit = set(found)
-                    out |= bit
+                        out |= {
+                            name
+                            for name, info in found.items()
+                            if withdirs or info["type"] != "directory"
+                        }
                     if recursive:
                         # glob call above expanded one depth so if maxdepth is defined
                         # then decrement it in expand_path call below. If it is zero
@@ -1430,11 +1420,8 @@ class AbstractFileSystem(metaclass=_Cached):
                                 recursive=recursive,
                                 maxdepth=maxdepth - 1 if maxdepth is not None else None,
                                 assume_literal=True,
-                                **(
-                                    {"_entries": _entries}
-                                    if _entries is not None
-                                    else {}
-                                ),
+                                withdirs=withdirs,
+                                **({"_entries": _entries} if _entries is not None else {}),
                                 **kwargs,
                             )
                         )
@@ -1445,21 +1432,28 @@ class AbstractFileSystem(metaclass=_Cached):
                             self.find(
                                 p,
                                 maxdepth=maxdepth,
-                                withdirs=True,
+                                withdirs=withdirs,
                                 detail=False,
                                 **kwargs,
                             )
                         )
                     else:
                         found = self.find(
-                            p, maxdepth=maxdepth, withdirs=True, detail=True, **kwargs
+                            p,
+                            maxdepth=maxdepth,
+                            withdirs=withdirs,
+                            detail=True,
+                            **kwargs,
                         )
                         for name, info in found.items():
                             _entries.setdefault(name, info)
                         rec = set(found)
                     out |= rec
-                if p not in out and (recursive is False or self.exists(p)):
-                    # should only check once, for the root
+                if p not in out and (
+                    recursive is False
+                    or (self.exists(p) if withdirs else self.isfile(p))
+                ):
+                    # should only check once for the root
                     out.add(p)
         if not out:
             raise FileNotFoundError(path)
@@ -1467,7 +1461,16 @@ class AbstractFileSystem(metaclass=_Cached):
 
     def mv(self, path1, path2, recursive=False, maxdepth=None, **kwargs):
         """Move file(s) from one location to another"""
-        if path1 == path2:
+        same = path1 == path2
+        if isinstance(path1, str) and isinstance(path2, str):
+            # Compare what the paths refer to, not how they are spelled: a copy
+            # onto the source followed by removing the source loses the data.
+            src = self._strip_protocol(path1).rstrip("/")
+            dst = self._strip_protocol(path2).rstrip("/")
+            if dst.startswith(src + "/"):
+                raise ValueError(f"Cannot move {path1!r} into itself, to {path2!r}")
+            same = src == dst
+        if same:
             logger.debug("%s mv: The paths are the same, so no files were moved.", self)
         else:
             if isinstance(path1, list) and isinstance(path2, list):
@@ -2234,6 +2237,29 @@ class AbstractBufferedFile(io.IOBase):
                 self.size = size
             else:
                 self.size = self.details["size"]
+            cat_ranges = getattr(self.fs, "cat_ranges", None)
+            if (
+                cache_type == "blockcache"
+                and "multi_fetcher" not in cache_options
+                and cat_ranges is not None
+                and getattr(cat_ranges, "__func__", None)
+                is not AbstractFileSystem.cat_ranges
+            ):
+                # The filesystem has its own cat_ranges (every async one does), so
+                # let BlockCache send its runs of missing blocks through it. The
+                # default cat_ranges calls cat_file per range, which reopens the
+                # file each time, so _fetch_range on this file is cheaper there.
+                path = self.path
+
+                def multi_fetcher(ranges):
+                    return cat_ranges(
+                        [path] * len(ranges),
+                        [start for start, _ in ranges],
+                        [end for _, end in ranges],
+                        on_error="raise",
+                    )
+
+                cache_options = {**cache_options, "multi_fetcher": multi_fetcher}
             self.cache = caches[cache_type](
                 self.blocksize, self._fetch_range, self.size, **cache_options
             )
@@ -2617,3 +2643,39 @@ def reopen(fs, path, mode, blocksize, loc, size, autocommit, cache_type, kwargs)
     if loc > 0:
         file.seek(loc)
     return file
+
+
+def _read_range(f, start, end):
+    """Read bytes ``start`` to ``end`` of a newly opened file, as ``cat_file`` does"""
+    # A negative start or end counts back from the file length. Only
+    # fsspec's own file classes expose `.size`; a plain file (e.g. from
+    # the caching filesystems) does not, so measure with a seek instead.
+    needs_size = (start is not None and start < 0) or (end is not None and end < 0)
+    size = None
+    seeked_for_size = False
+    if needs_size:
+        size = getattr(f, "size", None)
+        if size is None:
+            size = f.seek(0, 2)
+            seeked_for_size = True
+    if start is not None:
+        if start >= 0:
+            f.seek(start)
+        else:
+            f.seek(max(0, size + start))
+    elif seeked_for_size:
+        # measuring the size above moved the cursor to the end; with no
+        # start given, put it back so the read begins at the start. When
+        # .size was used instead, or nothing was measured, the cursor
+        # is untouched, as before, so a plain full read still works
+        # on non-seekable files.
+        f.seek(0)
+    if end is not None:
+        if end < 0:
+            # a negative end counts back from the end, as the start
+            # does, and clamps at the start of the file
+            end = max(0, size + end)
+        # a range that ends at or before where it starts is empty; a
+        # negative length would instead mean "read to the end"
+        return f.read(max(0, end - f.tell()))
+    return f.read()

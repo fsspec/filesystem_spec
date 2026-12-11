@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import asyncio
 import collections
-import functools
 import logging
 import math
 import os
@@ -167,12 +166,12 @@ class MMapCache(BaseCache):
         logger.debug(f"MMap cache fetching {start}-{end}")
         if start is None:
             start = 0
-        if end is None:
+        if end is None or end > self.size:
             end = self.size
         if start >= self.size or start >= end:
             return b""
         start_block = start // self.blocksize
-        end_block = end // self.blocksize
+        end_block = (end - 1) // self.blocksize
         block_range = range(start_block, end_block + 1)
         # Determine which blocks need to be fetched. This sequence is sorted by construction.
         need = (i for i in block_range if i not in self.blocks)
@@ -480,17 +479,29 @@ class BlockCache(BaseCache):
     maxblocks : int
         The maximum number of blocks to cache for. The maximum memory
         use for this cache is then ``blocksize * maxblocks``.
+    multi_fetcher : Callable, optional
+        Maps a list of ``(start, end)`` ranges to a list of bytes, as for
+        ``MMapCache``. When given, the runs of missing blocks needed by one read
+        are fetched together through it instead of one ``fetcher`` call per run.
     """
 
     name = "blockcache"
 
     def __init__(
-        self, blocksize: int, fetcher: Fetcher, size: int, maxblocks: int = 32
+        self,
+        blocksize: int,
+        fetcher: Fetcher,
+        size: int,
+        maxblocks: int = 32,
+        multi_fetcher: MultiFetcher | None = None,
     ) -> None:
+        if maxblocks < 1:
+            raise ValueError("maxblocks must be at least 1")
         super().__init__(blocksize, fetcher, size)
         self.nblocks = math.ceil(size / blocksize)
         self.maxblocks = maxblocks
-        self._fetch_block_cached = functools.lru_cache(maxblocks)(self._fetch_block)
+        self.multi_fetcher = multi_fetcher
+        self._fetch_block_cached = UpdatableLRU(self._fetch_block, maxblocks)
 
     def cache_info(self):
         """
@@ -510,9 +521,7 @@ class BlockCache(BaseCache):
 
     def __setstate__(self, state: dict[str, Any]) -> None:
         self.__dict__.update(state)
-        self._fetch_block_cached = functools.lru_cache(state["maxblocks"])(
-            self._fetch_block
-        )
+        self._fetch_block_cached = UpdatableLRU(self._fetch_block, state["maxblocks"])
 
     def _fetch(self, start: int | None, end: int | None) -> bytes:
         if start is None:
@@ -570,23 +579,79 @@ class BlockCache(BaseCache):
             return block[start_pos:end_pos]
 
         else:
-            # read from the initial
-            out = [self._fetch_block_cached(start_block_number)[start_pos:]]
+            blocks = self._fetch_blocks(start_block_number, end_block_number)
+            blocks[0] = blocks[0][start_pos:]
+            blocks[-1] = blocks[-1][:end_pos]
+            return b"".join(blocks)
 
-            # intermediate blocks
-            # Note: it'd be nice to combine these into one big request. However
-            # that doesn't play nicely with our LRU cache.
-            out.extend(
-                map(
-                    self._fetch_block_cached,
-                    range(start_block_number + 1, end_block_number),
-                )
+    def _fetch_blocks(self, first: int, last: int) -> list[bytes]:
+        """Return blocks first to last, inclusive.
+
+        Cached blocks are read before any miss is inserted, so an insertion
+        cannot evict a block this read still needs. Each run of consecutive
+        missing blocks, at most ``maxblocks`` long, is fetched as one range:
+        one ``fetcher`` call per run, or, with ``multi_fetcher``, one call per
+        batch of runs holding at most ``maxblocks`` blocks.
+        """
+        if last >= self.nblocks:
+            raise ValueError(
+                f"'block_number={last}' is greater than "
+                f"the number of blocks ({self.nblocks})"
             )
 
-            # final block
-            out.append(self._fetch_block_cached(end_block_number)[:end_pos])
+        blocks: dict[int, bytes] = {}
+        runs = []
+        number = first
+        while number <= last:
+            if self._fetch_block_cached.is_key_cached(number):
+                blocks[number] = self._fetch_block_cached(number)
+                number += 1
+                continue
+            run_end = number
+            while (
+                run_end < last
+                and run_end - number + 1 < self.maxblocks
+                and not self._fetch_block_cached.is_key_cached(run_end + 1)
+            ):
+                run_end += 1
+            runs.append((number, run_end))
+            number = run_end + 1
 
-            return b"".join(out)
+        batches: list[list[tuple[int, int]]] = []
+        held = 0
+        for run in runs:
+            count = run[1] - run[0] + 1
+            if batches and self.multi_fetcher and held + count <= self.maxblocks:
+                batches[-1].append(run)
+                held += count
+            else:
+                batches.append([run])
+                held = count
+
+        for batch in batches:
+            ranges = [
+                (start * self.blocksize, min((end + 1) * self.blocksize, self.size))
+                for start, end in batch
+            ]
+            for (first_block, last_block), (start, end) in zip(batch, ranges):
+                logger.info("BlockCache fetching blocks %d-%d", first_block, last_block)
+                self.total_requested_bytes += end - start
+                self.miss_count += last_block - first_block + 1
+            if self.multi_fetcher:
+                payloads = self.multi_fetcher(ranges)
+            else:
+                payloads = [self.fetcher(*ranges[0])]
+            for (first_block, last_block), data in zip(batch, payloads):
+                for offset, block_number in enumerate(
+                    range(first_block, last_block + 1)
+                ):
+                    block = data[
+                        offset * self.blocksize : (offset + 1) * self.blocksize
+                    ]
+                    self._fetch_block_cached.add_key(block, block_number)
+                    blocks[block_number] = block
+
+        return [blocks[number] for number in range(first, last + 1)]
 
 
 class BytesCache(BaseCache):
@@ -729,7 +794,7 @@ class KnownPartsOfAFile(BaseCache):
         How big this file is
     data: dict
         A dictionary mapping explicit `(start, stop)` file-offset tuples
-        with known bytes.
+        with known bytes. The input dictionary is not modified.
     strict: bool, default True
         Whether to fetch reads that go beyond a known byte-range boundary.
         If `False`, any read that ends outside a known part will be zero
@@ -755,15 +820,15 @@ class KnownPartsOfAFile(BaseCache):
         if data:
             old_offsets = sorted(data.keys())
             offsets = [old_offsets[0]]
-            blocks = [data.pop(old_offsets[0])]
+            blocks = [data[old_offsets[0]]]
             for start, stop in old_offsets[1:]:
                 start0, stop0 = offsets[-1]
                 if start == stop0:
                     offsets[-1] = (start0, stop)
-                    blocks[-1] += data.pop((start, stop))
+                    blocks[-1] += data[(start, stop)]
                 else:
                     offsets.append((start, stop))
-                    blocks.append(data.pop((start, stop)))
+                    blocks.append(data[(start, stop)])
 
             self.data = dict(zip(offsets, blocks))
         else:
@@ -878,8 +943,10 @@ class UpdatableLRU(Generic[P, T]):
             return args in self._cache
 
     def add_key(self, result: T, *args: Any) -> None:
+        """Store a value fetched elsewhere after a cache miss."""
         with self._lock:
             self._cache[args] = result
+            self._misses += 1
             if len(self._cache) > self._max_size:
                 self._cache.popitem(last=False)
 
@@ -1038,7 +1105,10 @@ class BackgroundBlockCache(BaseCache):
         with self._fetch_future_lock:
             if (
                 self._fetch_future is None
-                and end_block_plus_1 <= self.nblocks
+                # blocks are numbered 0..nblocks-1, so block nblocks is not part
+                # of this file: prefetching it stores an empty entry that both
+                # occupies an LRU slot and counts as a miss
+                and end_block_plus_1 < self.nblocks
                 and not self._fetch_block_cached.is_key_cached(end_block_plus_1)
             ):
                 self._fetch_future_block_number = end_block_plus_1
