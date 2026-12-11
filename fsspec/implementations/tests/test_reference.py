@@ -1,10 +1,13 @@
 import base64
 import json
 import os
+import sys
+from io import BytesIO
 
 import pytest
 
 import fsspec
+import fsspec.implementations.reference
 from fsspec.implementations.local import LocalFileSystem
 from fsspec.implementations.reference import (
     LazyReferenceMapper,
@@ -346,6 +349,19 @@ def test_put_get_single(tmpdir):
     assert fs.cat("hi") == b"data"
 
 
+@pytest.mark.asyncio
+async def test_async_get_file_filelike(tmp_path):
+    fs = ReferenceFileSystem({"a": b"data"}, asynchronous=True)
+    with BytesIO() as destination:
+        await fs._get_file("a", destination)
+        assert not destination.closed
+        assert destination.getvalue() == b"data"
+
+    path = tmp_path / "downloaded"
+    await fs._get_file("a", str(path))
+    assert path.read_bytes() == b"data"
+
+
 def test_defaults(server):
     refs = {"a": b"data", "b": (None, 0, 5)}
     fs = fsspec.filesystem(
@@ -665,6 +681,120 @@ def test_get_keeps_dotdot_inside_destination(tmp_path):
     assert (dest / "a" / "inner.txt").read_bytes() == b"inner"
 
 
+def test_get_file_url_destination_containment(tmp_path, monkeypatch):
+    dest = tmp_path / "dest"
+    dest.mkdir()
+    outside = tmp_path / "outside.txt"
+    outside.write_bytes(b"original")
+
+    seen = []
+    orig_check_contained = fsspec.implementations.reference.check_contained
+
+    def recording_check_contained(root, paths):
+        seen.append((root, list(paths)))
+        return orig_check_contained(root, paths)
+
+    monkeypatch.setattr(
+        fsspec.implementations.reference, "check_contained", recording_check_contained
+    )
+
+    ok_fs = fsspec.filesystem(
+        "reference",
+        fo={"version": 1, "refs": {"dataset/normal.txt": b"ok"}},
+        skip_instance_cache=True,
+    )
+    ok_fs.get("dataset", f"file://{dest}/", recursive=True)
+    assert len(seen) == 1
+    root_arg, path_args = seen[0]
+    assert not root_arg.startswith("file://")
+    assert all(not p.startswith("file://") for p in path_args)
+    assert (dest / "normal.txt").read_bytes() == b"ok"
+
+    path_dest = tmp_path / "path_dest"
+    ok_fs.get("dataset", path_dest, recursive=True)
+    assert (path_dest / "normal.txt").read_bytes() == b"ok"
+
+    bad_dest = tmp_path / "bad_dest"
+    bad_dest.mkdir()
+    refs = {
+        "version": 1,
+        "refs": {
+            "dataset/../outside.txt": b"data",
+            "dataset/normal.txt": b"ok",
+        },
+    }
+    fs = fsspec.filesystem("reference", fo=refs, skip_instance_cache=True)
+    with pytest.raises(ValueError, match="outside the destination"):
+        fs.get("dataset", f"file://{bad_dest}/", recursive=True)
+
+    assert outside.read_bytes() == b"original"
+    assert not (bad_dest / "normal.txt").exists()
+
+
+def test_get_rejects_intermediate_escape_glob(tmp_path):
+    dest = tmp_path / "outer" / "dest"
+    dest.mkdir(parents=True)
+
+    refs = {
+        "version": 1,
+        "refs": {
+            "dataset/a/../../sibling/../dest/ok.txt": b"data",
+            "dataset/plain.txt": b"ok",
+        },
+    }
+    fs = fsspec.filesystem("reference", fo=refs, skip_instance_cache=True)
+    with pytest.raises(ValueError, match="outside the destination"):
+        fs.get("dataset/**/*.txt", f"file://{dest}/")
+
+    assert not (dest.parent / "sibling").exists()
+    assert not (dest / "plain.txt").exists()
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="Win32 collapses '..' before resolving links",
+)
+def test_get_file_url_resolves_symlinks_in_containment(tmp_path):
+    dest = tmp_path / "outer" / "dest"
+    deep = dest / "a" / "b" / "c"
+    deep.mkdir(parents=True)
+    link = deep / "link"
+    try:
+        link.symlink_to(dest, target_is_directory=True)
+    except (OSError, NotImplementedError) as exc:
+        pytest.skip(f"symlinks unavailable: {exc}")
+
+    refs = {
+        "version": 1,
+        "refs": {
+            "dataset/a/b/c/link/../../outside.txt": b"data",
+            "dataset/ok.txt": b"ok",
+        },
+    }
+    fs = fsspec.filesystem("reference", fo=refs, skip_instance_cache=True)
+    with pytest.raises(ValueError, match="outside the destination"):
+        fs.get("dataset", f"file://{dest}/", recursive=True)
+
+    assert not (tmp_path / "outside.txt").exists()
+    assert not (dest / "ok.txt").exists()
+
+    bouncing_refs = {
+        "version": 1,
+        "refs": {
+            "dataset/a/b/c/link/../sibling/../dest/ok.txt": b"data",
+            "dataset/ok.txt": b"ok",
+        },
+    }
+    bouncing_fs = fsspec.filesystem(
+        "reference", fo=bouncing_refs, skip_instance_cache=True
+    )
+    with pytest.raises(ValueError, match="outside the destination"):
+        bouncing_fs.get("dataset/**/*.txt", f"file://{dest}/")
+
+    assert not (dest.parent / "sibling").exists()
+    assert not (dest / "ok.txt").exists()
+
+
 def test_multi_fs_provided(m, tmpdir):
     localfs = LocalFileSystem()
 
@@ -802,6 +932,41 @@ def test_cat_file_ranges(m):
     assert fs.cat_file("d", start=-100) == other[4:10][-100:]
     assert fs.cat_file("d", start=100) == other[4:10][100:]
     assert fs.cat_file("d", end=-100) == other[4:10][:-100]
+
+
+@pytest.mark.parametrize("offset", [None, 2])
+@pytest.mark.parametrize("asynchronous", [False, True])
+@pytest.mark.asyncio
+async def test_cat_file_forwards_options(m, mocker, offset, asynchronous):
+    content = b"0123456789"
+    m.pipe_file("target", content)
+    url = "memory://target"
+    reference = [url] if offset is None else [url, offset, 5]
+    fs = ReferenceFileSystem(
+        {"ref": reference}, fs=m, asynchronous=asynchronous, skip_instance_cache=True
+    )
+    method = "_cat_file" if asynchronous else "cat_file"
+    spy = mocker.spy(fs.fss["memory"], method)
+    options = {"headers": {"X-Test": "read-options"}}
+
+    if asynchronous:
+        result = await fs._cat_file("ref", start=1, end=3, **options)
+    else:
+        result = fs.cat_file("ref", start=1, end=3, **options)
+
+    start = (offset or 0) + 1
+    assert result == content[start : start + 2]
+    spy.assert_called_once_with(url, start=start, end=start + 2, **options)
+
+
+def test_cat_file_http_headers(server):
+    http = fsspec.filesystem("http", skip_instance_cache=True)
+    fs = ReferenceFileSystem({"ref": [server.realfile]}, fs=http)
+    try:
+        result = fs.cat_file("ref", headers={"give_path": "true"})
+        assert json.loads(result) == {"path": "/index/realfile"}
+    finally:
+        http.close_session(http.loop, http._session)
 
 
 @pytest.mark.asyncio
@@ -1254,3 +1419,101 @@ def test_no_default_jinja_execution():
 
     with pytest.raises(ZeroDivisionError):
         fsspec.filesystem("reference", fo=manifest, simple_templates=False)
+
+
+@pytest.mark.parametrize("warm", [False, True])
+@pytest.mark.parametrize("path", ["", "data", "data/a", "missing"])
+def test_find_details_multiple_parents(warm, path):
+    fs = ReferenceFileSystem(
+        {
+            "root": b"root",
+            "data/b": ["memory://remote", 3, 7],
+            "data/a": b"base64:YWJj",
+            "data/nested/c": b"c",
+            "other/d": ["memory://whole"],
+        }
+    )
+    if warm:
+        fs.ls("")
+    expected = {
+        "root": {"name": "root", "type": "file", "size": 4},
+        "data/b": {"name": "data/b", "type": "file", "size": 7},
+        "data/a": {"name": "data/a", "type": "file", "size": 3},
+        "data/nested/c": {"name": "data/nested/c", "type": "file", "size": 1},
+        "other/d": {"name": "other/d", "type": "file", "size": None},
+    }
+    expected = {key: expected[key] for key in sorted(expected) if key.startswith(path)}
+    result = fs.find(path, detail=True)
+    assert result == expected
+    assert list(result) == list(expected)
+    assert fs.find(path) == list(expected)
+
+
+def test_find_details_uses_cached_records_and_rebuilds(m):
+    fs = ReferenceFileSystem({"data/a": b"a", "other/b": b"b"}, fs=m)
+    entry = fs.ls("data")[0]
+    entry["custom_metadata"] = "cached"
+    assert fs.find("data", detail=True)["data/a"] is entry
+    fs.pipe_file("data/c", b"ccc")
+    fs.dircache.clear()
+    assert fs.find("data", detail=True) == {
+        "data/a": {"name": "data/a", "type": "file", "size": 1},
+        "data/c": {"name": "data/c", "type": "file", "size": 3},
+    }
+    fs.rm_file("data/a")
+    fs.dircache.clear()
+    assert list(fs.find("data", detail=True)) == ["data/c"]
+
+
+def test_find_details_scans_each_selected_parent_once():
+    count = 2048
+    fs = ReferenceFileSystem({f"data/{i:04}": b"x" for i in range(count)})
+    fs.ls("")
+    visited = 0
+
+    class CountedListing(list):
+        def __iter__(self):
+            nonlocal visited
+            for entry in super().__iter__():
+                visited += 1
+                yield entry
+
+    fs.dircache["data"] = CountedListing(fs.dircache["data"])
+    result = fs.find("data", detail=True)
+    assert len(result) == count
+    assert all(info["size"] == 1 and info["type"] == "file" for info in result.values())
+    assert visited <= 2 * count
+
+
+def test_find_details_does_not_scan_unrelated_parent():
+    fs = ReferenceFileSystem({"data/a": b"a", "other/b": b"b"})
+    fs.ls("")
+
+    class UnrelatedListing(list):
+        def __iter__(self):
+            raise AssertionError("unrelated directory scanned")
+
+    fs.dircache["other"] = UnrelatedListing(fs.dircache["other"])
+    assert fs.find("data", detail=True) == {
+        "data/a": {"name": "data/a", "type": "file", "size": 1}
+    }
+
+
+@pytest.mark.parametrize("warm", [False, True])
+def test_find_details_trailing_slash_reference(warm):
+    fs = ReferenceFileSystem({"a/b": b"a", "d/": b"d"})
+    if warm:
+        fs.ls("")
+    assert fs.find("", detail=True) == {
+        "a/b": {"name": "a/b", "type": "file", "size": 1},
+        "d/": {"name": "d/", "type": "file", "size": 1},
+    }
+
+
+def test_find_details_stale_parent_preserves_missing_file_error():
+    fs = ReferenceFileSystem({"data/a": b"a"})
+    fs.ls("")
+    # Bypass pipe_file so the parent listing stays stale.
+    fs.references["data/b"] = b"b"
+    with pytest.raises(FileNotFoundError, match="data/b"):
+        fs.find("", detail=True)
