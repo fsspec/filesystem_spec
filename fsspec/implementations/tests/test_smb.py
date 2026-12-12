@@ -5,6 +5,7 @@ Test SMBFileSystem class using a docker container
 import logging
 import os
 import shlex
+import stat
 import subprocess
 import time
 from unittest.mock import Mock
@@ -293,3 +294,49 @@ def test_open_not_pathlike(smb_params):
     fsmb = fsspec.get_filesystem_class("smb")(**smb_params)
     with fsmb.open("/home/someuser.txt", "wb") as f:
         assert not isinstance(f, os.PathLike)
+
+
+@pytest.mark.parametrize(
+    "method, names, client_func",
+    [
+        ("mv", ["a", "b"], "rename"),
+        ("cp_file", ["a", "b"], "copyfile"),
+        ("rm_file", ["a"], "remove"),
+        ("info", ["a"], "stat"),
+        ("created", ["a"], "stat"),
+        ("modified", ["a"], "stat"),
+        ("ls", ["a"], "listdir"),
+        ("mkdir", ["a"], "makedirs"),
+        ("makedirs", ["a"], "makedirs"),
+        ("rmdir", ["a"], "rmdir"),
+    ],
+)
+def test_url_paths_strip_protocol(monkeypatch, method, names, client_func):
+    client = Mock()
+    client.stat.return_value = Mock(
+        st_mode=stat.S_IFREG,
+        st_size=1,
+        st_uid=0,
+        st_gid=0,
+        st_atime=0,
+        st_mtime=0,
+        st_ctime=0,
+    )
+    client.listdir.return_value = []
+    for name in (
+        "copyfile",
+        "listdir",
+        "makedirs",
+        "mkdir",
+        "remove",
+        "rename",
+        "rmdir",
+        "stat",
+    ):
+        monkeypatch.setattr(f"smbclient.{name}", getattr(client, name))
+    fsmb = fsspec.get_filesystem_class("smb")(
+        host="server", register_session_retries=-1, skip_instance_cache=True
+    )
+    getattr(fsmb, method)(*(f"smb://server/share/{n}" for n in names))
+    expected = tuple(rf"\\server\share\{n}" for n in names)
+    assert getattr(client, client_func).call_args.args == expected

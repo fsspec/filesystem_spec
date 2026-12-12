@@ -229,6 +229,7 @@ class SMBFileSystem(AbstractFileSystem):
         return out
 
     def mkdir(self, path, create_parents=True, **kwargs):
+        path = self._strip_protocol(path)
         wpath = _as_unc_path(self.host, path)
         if create_parents:
             smbclient.makedirs(wpath, exist_ok=False, port=self._port, **kwargs)
@@ -236,16 +237,19 @@ class SMBFileSystem(AbstractFileSystem):
             smbclient.mkdir(wpath, port=self._port, **kwargs)
 
     def makedirs(self, path, exist_ok=False):
+        path = self._strip_protocol(path)
         if _share_has_path(path):
             wpath = _as_unc_path(self.host, path)
             smbclient.makedirs(wpath, exist_ok=exist_ok, port=self._port)
 
     def rmdir(self, path):
+        path = self._strip_protocol(path)
         if _share_has_path(path):
             wpath = _as_unc_path(self.host, path)
             smbclient.rmdir(wpath, port=self._port)
 
     def info(self, path, **kwargs):
+        path = self._strip_protocol(path)
         wpath = _as_unc_path(self.host, path)
         stats = smbclient.stat(wpath, port=self._port, **kwargs)
         if S_ISDIR(stats.st_mode):
@@ -267,17 +271,20 @@ class SMBFileSystem(AbstractFileSystem):
 
     def created(self, path):
         """Return the created timestamp of a file as a datetime.datetime"""
+        path = self._strip_protocol(path)
         wpath = _as_unc_path(self.host, path)
         stats = smbclient.stat(wpath, port=self._port)
         return datetime.datetime.fromtimestamp(stats.st_ctime, tz=datetime.UTC)
 
     def modified(self, path):
         """Return the modified timestamp of a file as a datetime.datetime"""
+        path = self._strip_protocol(path)
         wpath = _as_unc_path(self.host, path)
         stats = smbclient.stat(wpath, port=self._port)
         return datetime.datetime.fromtimestamp(stats.st_mtime, tz=datetime.UTC)
 
     def ls(self, path, detail=True, **kwargs):
+        path = self._strip_protocol(path)
         unc = _as_unc_path(self.host, path)
         listed = smbclient.listdir(unc, port=self._port, **kwargs)
         dirs = ["/".join([path.rstrip("/"), p]) for p in listed]
@@ -325,6 +332,8 @@ class SMBFileSystem(AbstractFileSystem):
 
     def cp_file(self, path1, path2, **kwargs):
         """Copy a file on the server, or create the folder for a copied folder"""
+        path1 = self._strip_protocol(path1)
+        path2 = self._strip_protocol(path2)
         if self.isdir(path1):
             self.makedirs(path2, exist_ok=True)
             return
@@ -335,6 +344,7 @@ class SMBFileSystem(AbstractFileSystem):
         smbclient.copyfile(wpath1, wpath2, port=self._port, **kwargs)
 
     def _rm(self, path):
+        path = self._strip_protocol(path)
         if _share_has_path(path):
             wpath = _as_unc_path(self.host, path)
             stats = smbclient.stat(wpath, port=self._port)
@@ -344,6 +354,8 @@ class SMBFileSystem(AbstractFileSystem):
                 smbclient.remove(wpath, port=self._port)
 
     def mv(self, path1, path2, recursive=None, maxdepth=None, **kwargs):
+        path1 = self._strip_protocol(path1)
+        path2 = self._strip_protocol(path2)
         wpath1 = _as_unc_path(self.host, path1)
         wpath2 = _as_unc_path(self.host, path2)
         smbclient.rename(wpath1, wpath2, port=self._port, **kwargs)
