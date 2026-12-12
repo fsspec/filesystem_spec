@@ -133,8 +133,17 @@ can be used like
             f.write(b'more data')
 
 Here, files 1 and 2 do not get moved to the target location until the transaction context finishes.
-If the context finishes due to an (uncaught) exception, then the files are discarded and the
+If the context finishes due to an exception, then the files are discarded and the
 file target locations untouched.
+
+Nested ``with fs.transaction`` blocks on the same filesystem share the same staged
+writes. The outermost block commits once after all blocks exit successfully. If an
+exception escapes an inner block, all staged writes are discarded when the outer
+block exits, even if the outer block catches that exception. A nested block does
+not provide a separate savepoint.
+
+Use either transaction contexts or the manual ``start_transaction()`` and
+``end_transaction()`` methods for an active transaction.
 
 The class :func:`fsspec.spec.Transaction` allows for fine-tuning of the operation, and every
 ``fsspec`` instance has an instance of this as an attribute ``.transaction`` to give access.

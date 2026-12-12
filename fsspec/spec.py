@@ -348,13 +348,18 @@ class AbstractFileSystem(metaclass=_Cached):
 
     def start_transaction(self):
         """Begin write transaction for deferring files, non-context version"""
+        if self._intrans:
+            raise RuntimeError("A transaction is already active")
         self._intrans = True
         self._transaction = self.transaction_type(self)
         return self.transaction
 
     def end_transaction(self):
         """Finish write transaction, non-context version"""
-        self.transaction.complete()
+        transaction = self.transaction
+        if getattr(transaction, "_context_depth", 0):
+            raise RuntimeError("Cannot end a transaction inside its context")
+        transaction.complete()
         self._transaction = None
         # The invalid cache must be cleared after the transaction is completed.
         for path in self._invalidated_caches_in_transaction:

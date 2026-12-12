@@ -20,15 +20,25 @@ class Transaction:
         """
         self.fs = fs
         self.files = deque()
+        self._context_depth = 0
+        self._rollback_only = False
 
     def __enter__(self):
-        self.start()
+        if self._context_depth == 0:
+            if self.fs._intrans:
+                raise RuntimeError("Cannot enter a manually started transaction")
+            self.start()
+        self._context_depth += 1
         return self
 
     def __exit__(self, exc_type, exc_val, exc_tb):
-        """End transaction and commit, if exit is not due to exception"""
-        # only commit if there was no exception
-        self.complete(commit=exc_type is None)
+        """Finalize staged writes only when the outermost context exits."""
+        if exc_type is not None:
+            self._rollback_only = True
+        self._context_depth -= 1
+        if self._context_depth:
+            return
+        self.complete(commit=not self._rollback_only)
         if self.fs:
             self.fs._intrans = False
             self.fs._transaction = None
