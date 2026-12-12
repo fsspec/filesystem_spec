@@ -1063,3 +1063,150 @@ def test_known_hosts_and_policy_are_part_of_the_instance_cache(sshd, home):
 
     assert first is same
     assert first is not other
+
+
+@pytest.mark.parametrize("exclusive", [False, True])
+@pytest.mark.parametrize(
+    "target_state", ["existing", "created_before_commit", "missing"]
+)
+def test_exclusive_transaction_does_not_replace_target(
+    fake_client, tmp_path, target_state, exclusive
+):
+    class LocalSFTP:
+        def local(self, path):
+            return tmp_path / path.lstrip("/")
+
+        def open(self, path, mode, bufsize=-1):
+            # Paramiko accepts x as a flag combined with w; builtin open does not.
+            if "x" in mode:
+                mode = mode.replace("w", "")
+            return open(self.local(path), mode)
+
+        def stat(self, path):
+            return self.local(path).stat()
+
+        def remove(self, path):
+            self.local(path).unlink()
+
+        def posix_rename(self, old, new):
+            os.replace(self.local(old), self.local(new))
+
+        def rename(self, old, new):
+            # Standard SFTP RENAME requires an absent destination.
+            os.link(self.local(old), self.local(new))
+            self.local(old).unlink()
+
+    (tmp_path / "tmp").mkdir()
+    target = tmp_path / "artifact"
+    if target_state == "existing":
+        target.write_bytes(b"original")
+    fs = fsspec.filesystem("sftp", host="host", skip_instance_cache=True)
+    fs.ftp = LocalSFTP()
+
+    def write():
+        with fs.transaction:
+            with fs.open("/artifact", "wbx" if exclusive else "wb") as f:
+                f.write(b"new")
+            if target_state == "created_before_commit":
+                target.write_bytes(b"original")
+
+    if target_state == "missing" or not exclusive:
+        write()
+        assert target.read_bytes() == b"new"
+    else:
+        with pytest.raises(FileExistsError):
+            write()
+        assert target.read_bytes() == b"original"
+    assert list((tmp_path / "tmp").iterdir()) == []
+    assert not fs._intrans
+
+
+@pytest.fixture
+def writable_sshd(tmp_path, monkeypatch, request):
+    class LocalServer(paramiko.SFTPServerInterface):
+        def local(self, path):
+            return tmp_path / path.lstrip("/")
+
+        def open(self, path, flags, attr):
+            try:
+                fd = os.open(
+                    self.local(path), flags | getattr(os, "O_BINARY", 0), 0o600
+                )
+                mode = (
+                    "r+b"
+                    if flags & os.O_RDWR
+                    else "wb"
+                    if flags & os.O_WRONLY
+                    else "rb"
+                )
+                handle = paramiko.SFTPHandle(flags)
+                handle.readfile = handle.writefile = os.fdopen(fd, mode)
+                return handle
+            except OSError as exc:
+                return paramiko.SFTPServer.convert_errno(exc.errno)
+
+        def stat(self, path):
+            try:
+                return paramiko.SFTPAttributes.from_stat(self.local(path).stat())
+            except OSError as exc:
+                return paramiko.SFTPServer.convert_errno(exc.errno)
+
+        def remove(self, path):
+            try:
+                self.local(path).unlink()
+                return paramiko.SFTP_OK
+            except OSError as exc:
+                return paramiko.SFTPServer.convert_errno(exc.errno)
+
+        def posix_rename(self, old, new):
+            try:
+                os.replace(self.local(old), self.local(new))
+                return paramiko.SFTP_OK
+            except OSError as exc:
+                return paramiko.SFTPServer.convert_errno(exc.errno)
+
+        def rename(self, old, new):
+            try:
+                os.link(self.local(old), self.local(new))
+                self.local(old).unlink()
+                return paramiko.SFTP_OK
+            except OSError as exc:
+                return paramiko.SFTPServer.convert_errno(exc.errno)
+
+    monkeypatch.setattr(paramiko, "SFTPServerInterface", LocalServer)
+    return request.getfixturevalue("sshd")
+
+
+@pytest.mark.parametrize(
+    "target_state", ["existing", "created_before_commit", "missing"]
+)
+def test_exclusive_transaction_over_sftp(writable_sshd, tmp_path, target_state):
+    port, key = writable_sshd
+    known_hosts = tmp_path / "known_hosts"
+    _write_known_hosts(known_hosts, port, key)
+    (tmp_path / "tmp").mkdir()
+    target = tmp_path / "artifact"
+    if target_state == "existing":
+        target.write_bytes(b"original")
+    fs = _connect(port, known_hosts=str(known_hosts), host_key_policy="reject")
+    try:
+
+        def write():
+            with fs.transaction:
+                with fs.open("/artifact", "wbx") as f:
+                    f.write(b"new")
+                if target_state == "created_before_commit":
+                    target.write_bytes(b"original")
+
+        if target_state == "missing":
+            write()
+            assert target.read_bytes() == b"new"
+        else:
+            with pytest.raises(OSError):
+                write()
+            assert target.read_bytes() == b"original"
+        assert list((tmp_path / "tmp").iterdir()) == []
+        assert not fs._intrans
+    finally:
+        fs.ftp.close()
+        fs.client.close()
