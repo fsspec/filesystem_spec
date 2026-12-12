@@ -130,3 +130,30 @@ def test_dircache_views_after_reads(max_paths, listings_expiry_time, view):
 
     assert list(getattr(dc, view)()) == expected
     assert list(dc) == keys
+
+
+@pytest.mark.parametrize(
+    "elapsed, wall_jump, expected_cached",
+    [
+        (1, 1000, True),  # clock jumps forward: a fresh listing must not expire
+        (6, -1000, False),  # clock jumps back: an old listing must still expire
+    ],
+)
+def test_dircache_expiry_ignores_wall_clock_jumps(
+    monkeypatch, elapsed, wall_jump, expected_cached
+):
+    from types import SimpleNamespace
+
+    clock = {"wall": 10000, "elapsed": 0}
+    fake_time = SimpleNamespace(
+        time=lambda: clock["wall"], monotonic=lambda: clock["elapsed"]
+    )
+    monkeypatch.setattr("fsspec.dircache.time", fake_time)
+
+    dc = DirCache(listings_expiry_time=5)
+    dc["directory"] = []
+    clock["wall"] += elapsed + wall_jump
+    clock["elapsed"] += elapsed
+
+    assert ("directory" in dc) is expected_cached
+    assert dc.get("directory", None) == ([] if expected_cached else None)
