@@ -37,7 +37,7 @@ def open_parquet_files(
     **kwargs,
 ):
     """
-    Return a file-like object for a single Parquet file.
+    Return a list of file-like objects for the requested Parquet files.
 
     The specified parquet `engine` will be used to parse the
     footer metadata, and determine the required byte ranges
@@ -50,8 +50,9 @@ def open_parquet_files(
 
     Parameters
     ----------
-    path: str
-        Target file path.
+    path: str or list of str
+        Target file path or paths. Explicit file lists preserve order and
+        repeated paths, with an independent file handle for each occurrence.
     metadata: Any, optional
         Parquet metadata object. Object type must be supported
         by the backend parquet engine. For now, only the "fastparquet"
@@ -96,6 +97,9 @@ def open_parquet_files(
         Optional key-word arguments to pass to `fs.open`
     """
 
+    if isinstance(path, (list, tuple)) and not path and metadata is None:
+        return []
+
     # Make sure we have an `AbstractFileSystem` object
     # to work with
     if fs is None:
@@ -114,8 +118,14 @@ def open_parquet_files(
     # Set the engine
     engine = _set_engine(engine)
 
+    requested = None
     if isinstance(path0, (list, tuple)):
         paths = path0
+        if metadata is None:
+            # fs.cat can sort paths and the byte-range dict has one entry per
+            # file. Fetch each file once, then build handles in request order.
+            requested = [fs._strip_protocol(p) for p in path0]
+            paths = list(dict.fromkeys(requested))
     elif "*" in path:
         paths = fs.glob(path)
     elif path0.endswith("/"):  # or fs.isdir(path):
@@ -140,6 +150,11 @@ def open_parquet_files(
         filters=filters,
     )
 
+    # Metadata and glob expansion can supply their own set of file names.
+    items = data.items()
+    if requested is not None and data.keys() == set(paths):
+        items = ((p, data[p]) for p in requested)
+
     # Call self.open with "parts" caching
     options = kwargs.pop("cache_options", {}).copy()
     return [
@@ -155,7 +170,7 @@ def open_parquet_files(
             size=max(_[1] for _ in ranges),
             **kwargs,
         )
-        for fn, ranges in data.items()
+        for fn, ranges in items
     ]
 
 

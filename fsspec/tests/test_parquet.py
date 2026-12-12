@@ -239,6 +239,26 @@ def test_multiple(tmpdir):
     assert expect.equals(result)
 
 
+@pytest.mark.parametrize("columns", [None, ["value"]])
+def test_explicit_file_order(m, engine, columns):
+    for i in (1, 2):
+        df = pd.DataFrame({"value": [i], "other": [0]})
+        with m.open(f"/part-{i}.parquet", "wb") as f:
+            df.to_parquet(f, engine=engine, index=False)
+
+    paths = [f"memory://part-{i}.parquet" for i in (2, 1, 2)]
+    files = open_parquet_files(paths, columns=columns, engine=engine)
+    assert [
+        pd.read_parquet(f, engine=engine, columns=columns)["value"].item()
+        for f in files
+    ] == [2, 1, 2]
+    assert files[0] is not files[2]
+
+
+def test_empty_file_list():
+    assert open_parquet_files([]) == []
+
+
 @pytest.mark.parametrize("n", [1_000, 1_000_000])
 def test_nested(n, tmpdir, engine):
     path = os.path.join(str(tmpdir), "test.parquet")
