@@ -378,6 +378,7 @@ class SFTPFileSystem(AbstractFileSystem):
             f = self.ftp.open(
                 path2, mode, bufsize=block_size if block_size is not None else -1
             )
+            f.exclusive = "x" in mode
             f.temppath = path2
             f.targetpath = path
             f.fs = self
@@ -403,7 +404,10 @@ class SFTPFileSystem(AbstractFileSystem):
 
 
 def commit_a_file(self):
-    self.fs.mv(self.temppath, self.targetpath)
+    if self.exclusive:
+        self.fs.ftp.rename(self.temppath, self.targetpath)
+    else:
+        self.fs.mv(self.temppath, self.targetpath)
 
 
 def discard_a_file(self):
