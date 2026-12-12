@@ -39,7 +39,9 @@ class DirCache(MutableMapping):
             and setting items has no effect.
         listings_expiry_time: int or float (optional)
             Time in seconds that a listing is considered valid. If None,
-            listings do not expire. Time is measured from when the entry was set.
+            listings do not expire. Time is measured from when the entry was set,
+            on a monotonic clock, so time spent while the machine is suspended
+            may not count toward expiry.
         max_paths: int (optional)
             The maximum number of directory listings to retain in the cache.
             When the cache exceeds this limit, the least recently used
@@ -58,7 +60,10 @@ class DirCache(MutableMapping):
             raise KeyError(item)
 
         if self.listings_expiry_time is not None and item in self._cache:
-            if time.monotonic() - self._times.get(item, 0) > self.listings_expiry_time:
+            if (
+                time.monotonic() - self._times.get(item, float("-inf"))
+                > self.listings_expiry_time
+            ):
                 del self[item]
                 raise KeyError(item)
 
@@ -79,7 +84,10 @@ class DirCache(MutableMapping):
             return False
 
         if self.listings_expiry_time is not None:
-            if time.monotonic() - self._times.get(item, 0) > self.listings_expiry_time:
+            if (
+                time.monotonic() - self._times.get(item, float("-inf"))
+                > self.listings_expiry_time
+            ):
                 del self[item]
                 return False
 
@@ -113,7 +121,7 @@ class DirCache(MutableMapping):
 
         now = time.monotonic()
         for key in list(self._cache):
-            if now - self._times.get(key, 0) > self.listings_expiry_time:
+            if now - self._times.get(key, float("-inf")) > self.listings_expiry_time:
                 del self[key]
             else:
                 yield key

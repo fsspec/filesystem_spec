@@ -157,3 +157,18 @@ def test_dircache_expiry_ignores_wall_clock_jumps(
 
     assert ("directory" in dc) is expected_cached
     assert dc.get("directory", None) == ([] if expected_cached else None)
+
+
+def test_dircache_entry_without_timestamp_is_expired(monkeypatch):
+    from types import SimpleNamespace
+
+    # Shortly after boot the monotonic clock is below the expiry time.
+    monkeypatch.setattr(
+        "fsspec.dircache.time", SimpleNamespace(time=lambda: 10000, monotonic=lambda: 1)
+    )
+    dc = DirCache()
+    dc["directory"] = []
+    dc.listings_expiry_time = 5
+
+    assert "directory" not in dc
+    assert dc.get("directory", None) is None
