@@ -120,9 +120,13 @@ class LocalFileSystem(AbstractFileSystem):
             "type": t,
             "created": created_time,
             "islink": link,
+            "mode": out.st_mode,
+            "uid": out.st_uid,
+            "gid": out.st_gid,
+            "mtime": out.st_mtime,
+            "ino": out.st_ino,
+            "nlink": out.st_nlink,
         }
-        for field in ["mode", "uid", "gid", "mtime", "ino", "nlink"]:
-            result[field] = getattr(out, f"st_{field}")
         if link:
             result["destination"] = os.readlink(path)
         return result
