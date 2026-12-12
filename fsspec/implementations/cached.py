@@ -471,6 +471,7 @@ class CachingFileSystem(ChainedFileSystem):
                 [path] * len(ranges),
                 [r[0] for r in ranges],
                 [r[1] for r in ranges],
+                on_error="raise",
                 **kwargs,
             )
 

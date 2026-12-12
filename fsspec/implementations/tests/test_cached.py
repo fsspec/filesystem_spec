@@ -2478,3 +2478,87 @@ def test_simplecache_pipe_file_create_mode(tmp_path):
     assert fs.cat_file("/pipe_mode/f") == b"replaced"
     fs.pipe_file("/pipe_mode/new", b"x", mode="create")
     assert fs.cat_file("/pipe_mode/new") == b"x"
+
+
+@pytest.mark.parametrize("is_async", [False, True])
+@pytest.mark.parametrize("reopen_after_failure", [False, True])
+def test_blockcache_failed_range_fetch_propagates_error_and_retries(
+    tmp_path, m, is_async, reopen_after_failure
+):
+    from fsspec.asyn import AsyncFileSystem
+
+    data = b"abcdefghijkl"
+    m.pipe_file("/flaky", data)
+    err = OSError("connection reset during range read")
+    should_fail = True
+
+    class FlakyBufferedFile(AbstractBufferedFile):
+        def _fetch_range(self, start, end):
+            return self.fs.cat_file(self.path, start=start, end=end)
+
+    class FlakySyncFS(MemoryFileSystem):
+        def _open(self, path, mode="rb", block_size=None, **kwargs):
+            return FlakyBufferedFile(
+                self, path, mode=mode, block_size=block_size, **kwargs
+            )
+
+        def cat_file(self, path, start=None, end=None, **kwargs):
+            nonlocal should_fail
+            if should_fail and start == 0:
+                should_fail = False
+                raise err
+            return super().cat_file(path, start=start, end=end, **kwargs)
+
+    class FlakyAsyncFS(AsyncFileSystem):
+        protocol = "flakyasync"
+
+        async def _info(self, path, **kwargs):
+            return {"name": path, "size": len(data), "type": "file"}
+
+        async def _cat_file(self, path, start=None, end=None, **kwargs):
+            nonlocal should_fail
+            if should_fail and start == 0:
+                should_fail = False
+                raise err
+            return data[start:end]
+
+        def _open(self, path, mode="rb", block_size=None, **kwargs):
+            return FlakyBufferedFile(
+                self, path, mode=mode, block_size=block_size, **kwargs
+            )
+
+    target_fs = FlakyAsyncFS(skip_instance_cache=True) if is_async else FlakySyncFS()
+    cache_dir = str(tmp_path)
+    fs = CachingFileSystem(
+        fs=target_fs, cache_storage=cache_dir, skip_instance_cache=True
+    )
+
+    if reopen_after_failure:
+        with pytest.raises(OSError) as excinfo:
+            with fs.open("/flaky", "rb", block_size=16) as f:
+                f.read()
+        assert excinfo.value is err
+
+        # Closing after a failed read must not persist the failed block or mark the
+        # entry complete (blocks=True).
+        fs2 = CachingFileSystem(
+            fs=target_fs, cache_storage=cache_dir, skip_instance_cache=True
+        )
+        detail = fs2._check_file("/flaky")
+        assert detail is not False
+        assert detail[0]["blocks"] == set()
+        with fs2.open("/flaky", "rb", block_size=16) as f:
+            assert f.read() == data
+    else:
+        with fs.open("/flaky", "rb", block_size=4) as f:
+            # Cache middle block first so next read issues two ranges: (0, 4) and (8, 12).
+            f.seek(4)
+            assert f.read(4) == data[4:8]
+            f.seek(0)
+            with pytest.raises(OSError) as excinfo:
+                f.read(12)
+            assert excinfo.value is err
+
+            # Retry on the same open handle must fetch real remote data, not sparse zeros.
+            f.seek(0)
+            assert f.read(12) == data
