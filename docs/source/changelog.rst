@@ -26,6 +26,9 @@ Enhancements
 
 Fixes
 
+- Keep ``BytesCache`` from returning bytes at the wrong offset after a short
+  read before the cached range.
+
 - Honor encoding, error handling and newline options in cached batch text reads,
   closing earlier readers if opening the batch fails.
 
