@@ -727,6 +727,9 @@ class BytesCache(BaseCache):
                 else:
                     self.total_requested_bytes += self.start - start
                     new = self.fetcher(start, self.start)
+                    if len(new) < self.start - start:
+                        # A short read leaves a gap before the cached bytes.
+                        return new[: end - start]
                     self.start = start
                     self.cache = new + self.cache
             elif self.end is not None and bend > self.end:

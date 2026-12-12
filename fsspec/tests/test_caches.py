@@ -258,6 +258,17 @@ def test_readahead_cache():
     assert cache.total_requested_bytes == total_requested_bytes
 
 
+def test_bytes_cache_short_read_before_cached_range():
+    def short_fetcher(start, end):
+        return letters_fetcher(start, min(end, start + 2))
+
+    cache = BytesCache(4, short_fetcher, len(string.ascii_letters))
+    assert cache._fetch(6, 8) == b"gh"
+    # The fetch of [2, 6) only returns [2, 4). Do not splice "gh" over the gap.
+    assert cache._fetch(2, 8) == b"cd"
+    assert cache._fetch(4, 8) == b"efgh"
+
+
 def test_bytes_cache_range_ending_at_cache_end():
     """
     A range that stops exactly where the cached data stops is already held in
