@@ -355,6 +355,27 @@ def test_delete_response_checked(monkeypatch):
     assert call.call_args.kwargs["recursive"] == "true"
 
 
+def test_mkdir_response_checked(monkeypatch):
+    """WebHDFS must not report success when HDFS refuses to create a directory."""
+    from unittest.mock import Mock
+
+    fs = object.__new__(WebHDFS)
+    response = Mock()
+    response.json.return_value = {"boolean": False}
+    call = Mock(return_value=response)
+    monkeypatch.setattr(fs, "_call", call)
+
+    with pytest.raises(OSError, match="failed to create directory"):
+        fs.mkdir("/refused")
+    call.assert_called_once_with("MKDIRS", method="put", path="/refused")
+
+    with pytest.raises(OSError, match="failed to create directory"):
+        fs.makedirs("/refused", exist_ok=True)
+
+    response.json.return_value = {"boolean": True}
+    fs.mkdir("/created")
+
+
 def test_rm_list_of_paths(monkeypatch):
     """rm accepts a list of paths, as the base filesystem API does."""
     from unittest.mock import Mock
