@@ -387,7 +387,9 @@ class WebHDFS(AbstractFileSystem):
         self._call("SETREPLICATION", path=path, method="put", replication=replication)
 
     def mkdir(self, path, **kwargs):
-        self._call("MKDIRS", method="put", path=path)
+        response = self._call("MKDIRS", method="put", path=path)
+        if response.json()["boolean"] is not True:
+            raise OSError(f"WebHDFS failed to create directory {path!r}")
 
     def makedirs(self, path, exist_ok=False):
         if exist_ok is False and self.exists(path):
