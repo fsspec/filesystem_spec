@@ -56,6 +56,9 @@ Fixes
   name form a pattern. To copy such a file by its literal name, pass both paths
   as lists, e.g. ``fs.copy(["/share/a[1].txt"], ["/share/b.txt"])``.
 
+- Strip the protocol from ``smb://`` URLs in ``SMBFileSystem`` methods such as
+  ``mv``, ``rm_file`` and ``info``, so they send the right UNC path.
+
 - Handle a single Path in the asynchronous methods like its string
   form, as the synchronous methods do
 
