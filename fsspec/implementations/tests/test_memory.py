@@ -1386,6 +1386,21 @@ def test_find_does_not_scan_per_directory(m):
     assert spy.call_count == 0
 
 
+@pytest.mark.parametrize(
+    "path",
+    [PurePosixPath("/data/file.txt"), PureWindowsPath("C:/data/file.txt")],
+)
+def test_rm_pathlike(m, path):
+    with m.open(path, "wb") as f:
+        f.write(b"data")
+    assert m.read_bytes(path) == b"data"
+
+    m.rm(path)
+
+    with pytest.raises(FileNotFoundError):
+        m.read_bytes(path)
+
+
 def test_rm_missing_path_raises(m):
     with pytest.raises(FileNotFoundError):
         m.rm("/missing")
