@@ -188,6 +188,19 @@ def test_write_small(ftp_writable):
     assert fs.cat("/out2") == b"oi"
 
 
+@pytest.mark.parametrize("data", [b"", b"abcd", b"abcde"])
+def test_write_does_not_send_an_extra_empty_block(ftp_writable, mocker, data):
+    host, port, user, pw = ftp_writable
+    fs = FTPFileSystem(host, port, user, pw)
+    store = mocker.spy(fs.ftp, "storbinary")
+
+    with fs.open("/out", "wb", block_size=4) as f:
+        f.write(data)
+
+    assert store.call_count == 1
+    assert fs.cat_file("/out") == data
+
+
 def test_with_url(ftp_writable):
     host, port, user, pw = ftp_writable
     fo = fsspec.open(f"ftp://{user}:{pw}@{host}:{port}/out", "wb")
