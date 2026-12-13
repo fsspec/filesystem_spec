@@ -3,6 +3,7 @@ import datetime
 import locale
 import logging
 import os
+import shutil
 import types
 import uuid
 from stat import S_ISDIR, S_ISLNK
@@ -381,7 +382,10 @@ class SFTPFileSystem(AbstractFileSystem):
             f.temppath = path2
             f.targetpath = path
             f.fs = self
-            f.commit = types.MethodType(commit_a_file, f)
+            # the temporary file holds only the new bytes: append them to the
+            # target on commit instead of replacing it
+            commit = append_a_file if "a" in mode else commit_a_file
+            f.commit = types.MethodType(commit, f)
             f.discard = types.MethodType(discard_a_file, f)
         else:
             f = self.ftp.open(
@@ -404,6 +408,13 @@ class SFTPFileSystem(AbstractFileSystem):
 
 def commit_a_file(self):
     self.fs.mv(self.temppath, self.targetpath)
+
+
+def append_a_file(self):
+    ftp = self.fs.ftp
+    with ftp.open(self.temppath, "rb") as src, ftp.open(self.targetpath, "ab") as dst:
+        shutil.copyfileobj(src, dst)
+    ftp.remove(self.temppath)
 
 
 def discard_a_file(self):

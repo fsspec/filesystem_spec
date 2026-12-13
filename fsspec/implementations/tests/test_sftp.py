@@ -465,6 +465,112 @@ def test_open_buffer_size(fake_client, autocommit, block_size):
             assert f in fs.transaction.files
 
 
+class _AppendSFTP:
+    """Serve SFTP calls from ``root`` and record the files opened."""
+
+    def __init__(self, root):
+        self.root = root
+        self.opened = []
+
+    def open(self, path, mode, bufsize=-1):
+        self.opened.append((path, mode))
+        return open(self.root / path.lstrip("/"), mode)
+
+    def stat(self, path):
+        return self.root.joinpath(path.lstrip("/")).stat()
+
+    def remove(self, path):
+        (self.root / path.lstrip("/")).unlink()
+
+    def posix_rename(self, old, new):
+        os.replace(self.root / old.lstrip("/"), self.root / new.lstrip("/"))
+
+
+@pytest.mark.parametrize(
+    ("original", "expected"),
+    [(b"old", b"oldnew"), (b"", b"new"), (None, b"new")],
+)
+def test_append_in_transaction_keeps_contents(
+    fake_client, tmp_path, original, expected
+):
+    (tmp_path / "tmp").mkdir()
+    target = tmp_path / "log.txt"
+    if original is not None:
+        target.write_bytes(original)
+    fs = fsspec.filesystem("sftp", host="host", skip_instance_cache=True)
+    fs.ftp = _AppendSFTP(tmp_path)
+
+    with fs.transaction:
+        with fs.open("/log.txt", "ab") as f:
+            f.write(b"new")
+        assert target.exists() == (original is not None)
+        if original is not None:
+            assert target.read_bytes() == original
+
+    assert target.read_bytes() == expected
+    assert list((tmp_path / "tmp").iterdir()) == []
+    # only the new bytes are transferred: the target is never read
+    assert not [m for p, m in fs.ftp.opened if p == "/log.txt" and "r" in m]
+
+
+def test_append_in_transaction_discard(fake_client, tmp_path):
+    (tmp_path / "tmp").mkdir()
+    target = tmp_path / "log.txt"
+    target.write_bytes(b"old")
+    fs = fsspec.filesystem("sftp", host="host", skip_instance_cache=True)
+    fs.ftp = _AppendSFTP(tmp_path)
+
+    with pytest.raises(ValueError):
+        with fs.transaction:
+            with fs.open("/log.txt", "ab") as f:
+                f.write(b"new")
+            raise ValueError
+
+    assert target.read_bytes() == b"old"
+    assert list((tmp_path / "tmp").iterdir()) == []
+
+
+def test_append_in_transaction_commit_failure(fake_client, tmp_path):
+    error = PermissionError("denied")
+
+    class DeniedSFTP(_AppendSFTP):
+        def open(self, path, mode, bufsize=-1):
+            if path == "/log.txt":
+                raise error
+            return super().open(path, mode, bufsize)
+
+    (tmp_path / "tmp").mkdir()
+    target = tmp_path / "log.txt"
+    target.write_bytes(b"old")
+    fs = fsspec.filesystem("sftp", host="host", skip_instance_cache=True)
+    fs.ftp = DeniedSFTP(tmp_path)
+
+    with pytest.raises(PermissionError) as excinfo:
+        with fs.transaction:
+            with fs.open("/log.txt", "ab") as f:
+                f.write(b"new")
+
+    assert excinfo.value is error
+    assert target.read_bytes() == b"old"
+    assert list((tmp_path / "tmp").iterdir()) == []
+    assert not fs._intrans
+
+
+def test_write_in_transaction_replaces_contents(fake_client, tmp_path):
+    (tmp_path / "tmp").mkdir()
+    target = tmp_path / "log.txt"
+    target.write_bytes(b"old")
+    fs = fsspec.filesystem("sftp", host="host", skip_instance_cache=True)
+    fs.ftp = _AppendSFTP(tmp_path)
+
+    with fs.transaction:
+        with fs.open("/log.txt", "wb") as f:
+            f.write(b"new")
+
+    assert target.read_bytes() == b"new"
+    assert list((tmp_path / "tmp").iterdir()) == []
+
+
 @pytest.mark.parametrize(
     ("name", "cls"),
     [
