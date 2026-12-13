@@ -379,26 +379,13 @@ class SFTPFileSystem(AbstractFileSystem):
             f = self.ftp.open(
                 path2, mode, bufsize=block_size if block_size is not None else -1
             )
-            if "a" in mode:
-                # the commit replaces the target: start from its contents
-                try:
-                    try:
-                        src = self.ftp.open(path, "rb")
-                    except FileNotFoundError:
-                        src = None
-                    if src is not None:
-                        with src:
-                            shutil.copyfileobj(src, f)
-                except BaseException:
-                    with contextlib.suppress(Exception):
-                        f.close()
-                    with contextlib.suppress(Exception):
-                        self.ftp.remove(path2)
-                    raise
             f.temppath = path2
             f.targetpath = path
             f.fs = self
-            f.commit = types.MethodType(commit_a_file, f)
+            # the temporary file holds only the new bytes: append them to the
+            # target on commit instead of replacing it
+            commit = append_a_file if "a" in mode else commit_a_file
+            f.commit = types.MethodType(commit, f)
             f.discard = types.MethodType(discard_a_file, f)
         else:
             f = self.ftp.open(
@@ -421,6 +408,13 @@ class SFTPFileSystem(AbstractFileSystem):
 
 def commit_a_file(self):
     self.fs.mv(self.temppath, self.targetpath)
+
+
+def append_a_file(self):
+    ftp = self.fs.ftp
+    with ftp.open(self.temppath, "rb") as src, ftp.open(self.targetpath, "ab") as dst:
+        shutil.copyfileobj(src, dst)
+    ftp.remove(self.temppath)
 
 
 def discard_a_file(self):
