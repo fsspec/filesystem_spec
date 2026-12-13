@@ -26,6 +26,9 @@ Enhancements
 
 Fixes
 
+- Preserve earlier references in ``ReferenceFileSystem.cat`` when a merged
+  read extends past the end of the target file.
+
 - Honor encoding, error handling and newline options in cached batch text reads,
   closing earlier readers if opening the batch fails.
 

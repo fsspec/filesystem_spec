@@ -797,6 +797,23 @@ def test_fss_has_defaults(m):
     assert fs.fss[None] == fs.fss["memory"]
 
 
+def test_merged_ranges_beyond_eof(m):
+    m.pipe("/data", b"abcdefgh")
+    fs = ReferenceFileSystem(
+        {
+            "first": ["memory://data", 2, 2],
+            "tail": ["memory://data", 4, 6],
+            "past": ["memory://data", 10, 2],
+        }
+    )
+
+    # A short read of the merged range must not shorten earlier references.
+    paths = ["first", "tail", "past"]
+    expected = {path: fs.cat_file(path) for path in paths}
+    assert expected == {"first": b"cd", "tail": b"efgh", "past": b""}
+    assert fs.cat(paths) == expected
+
+
 def test_merging(m):
     m.pipe("/a", b"test data")
     other = b"other test data"
