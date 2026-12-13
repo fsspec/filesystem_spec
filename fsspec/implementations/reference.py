@@ -1014,7 +1014,8 @@ class ReferenceFileSystem(AsyncFileSystem):
                         if isinstance(b, Exception):
                             out[p] = b
                         else:
-                            out[p] = b[s - ns : (e - ne) or None]
+                            # The merged read can end before ne at EOF.
+                            out[p] = b[s - ns : e - ns]
 
         for k, v in out.copy().items():
             # these were valid references, but fetch failed, so transform exc
