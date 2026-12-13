@@ -429,6 +429,10 @@ class FTPFile(AbstractBufferedFile):
         return b"".join(out)
 
     def _upload_chunk(self, final=False):
+        # An empty STOR can truncate earlier chunks if the server ignores REST.
+        if final and self.offset and not self.buffer.getbuffer():
+            return True
+
         self.buffer.seek(0)
         self.fs.ftp.storbinary(
             f"STOR {self.path}", self.buffer, blocksize=self.blocksize, rest=self.offset
