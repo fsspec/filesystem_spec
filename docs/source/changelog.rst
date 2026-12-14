@@ -26,6 +26,9 @@ Enhancements
 
 Fixes
 
+- Check for existing backend files before opening ``simplecache`` or
+  ``filecache`` paths in exclusive creation mode (#2632).
+
 - Honor encoding, error handling and newline options in cached batch text reads,
   closing earlier readers if opening the batch fails.
 
