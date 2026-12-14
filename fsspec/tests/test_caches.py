@@ -636,6 +636,38 @@ def test_cache_basic(Cache_imp, blocksize, size_requests):
 
 
 @pytest.mark.parametrize("strict", [True, False])
+@pytest.mark.parametrize(
+    "ranges",
+    [
+        [(0, 10), (5, 20)],
+        [(0, 15), (5, 10), (12, 20)],
+        [(0, 10), (0, 20)],
+    ],
+)
+def test_known_overlapping_parts(strict, ranges):
+    data = bytes(range(20))
+    parts = {(start, stop): data[start:stop] for start, stop in ranges}
+    original = parts.copy()
+
+    with AbstractBufferedFile(
+        AbstractFileSystem(),
+        "preloaded.bin",
+        size=len(data),
+        cache_type="parts",
+        cache_options={"data": parts, "strict": strict},
+    ) as reader:
+        assert reader.read(8) == data[:8]
+        assert reader.read() == data[8:]
+        assert reader.tell() == len(data)
+        reader.seek(3)
+        buffer = bytearray(15)
+        assert reader.readinto(buffer) == len(buffer)
+        assert buffer == data[3:18]
+
+    assert parts == original
+
+
+@pytest.mark.parametrize("strict", [True, False])
 def test_known_read_starting_outside_a_part(strict):
     parts = {(0, 10): b"0" * 10, (40, 50): b"3" * 10}
     c = caches["parts"](None, None, 100, parts, strict=strict)

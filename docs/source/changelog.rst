@@ -26,6 +26,9 @@ Enhancements
 
 Fixes
 
+- Consolidate overlapping known-parts cache ranges so reads do not duplicate
+  bytes or insert padding within covered data.
+
 - Honor encoding, error handling and newline options in cached batch text reads,
   closing earlier readers if opening the batch fails.
 
