@@ -68,3 +68,27 @@ def test_dbfs_mid_read_error_is_not_returned_as_partial_data(dbfs_reader, monkey
         reader.read()
     assert reader.tell() == 0
     assert len(calls) == 1
+
+
+@pytest.mark.parametrize(
+    "payload,expected",
+    [
+        ("SGVsbG8=", b"Hello"),
+        ("SGVs\r\n bG8=", b"Hello"),
+        ("", b""),
+        ("SGVs!!!bG8=", None),
+    ],
+)
+def test_dbfs_read_base64_payloads(monkeypatch, payload, expected):
+    # b64decode() used to drop the characters outside the alphabet and return
+    # the bytes of b"Hello" that were left, instead of refusing the response
+    fs = DatabricksFileSystem("example.invalid", "unused", skip_instance_cache=True)
+    monkeypatch.setattr(fs, "_send_to_api", lambda **kwargs: {"data": payload})
+    try:
+        if expected is None:
+            with pytest.raises(ValueError):
+                fs._get_data("/data", 0, 5)
+        else:
+            assert fs._get_data("/data", 0, 5) == expected
+    finally:
+        fs.session.close()

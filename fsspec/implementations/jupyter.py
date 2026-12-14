@@ -6,6 +6,7 @@ from urllib.parse import quote
 import requests
 
 import fsspec
+from fsspec.utils import decode_base64
 
 
 class JupyterFileSystem(fsspec.AbstractFileSystem):
@@ -74,7 +75,7 @@ class JupyterFileSystem(fsspec.AbstractFileSystem):
             # data should be binary
             b = out["content"].encode()
         else:
-            b = base64.b64decode(out["content"])
+            b = decode_base64(out["content"])
         return b[start:end]
 
     def pipe_file(self, path, value, **_):

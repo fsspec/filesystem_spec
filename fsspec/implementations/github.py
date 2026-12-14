@@ -1,11 +1,10 @@
-import base64
 import re
 from urllib.parse import quote
 
 import requests
 
 from ..spec import AbstractFileSystem
-from ..utils import infer_storage_options
+from ..utils import decode_base64, infer_storage_options
 from .memory import MemoryFile
 
 
@@ -251,7 +250,7 @@ class GithubFileSystem(AbstractFileSystem):
         # Inline base64 content may be empty for a zero-byte file. Large files
         # report encoding="none" and need the download fallback below.
         if content_json.get("encoding") == "base64":
-            content = base64.b64decode(content_json["content"])
+            content = decode_base64(content_json["content"])
 
             # as long as the content does not start with the string
             # "version https://git-lfs.github.com/"

@@ -102,6 +102,10 @@ Fixes
 
 - Recognize ASCII case and permitted spaces in data URL base64 markers.
 
+- Reject base64 content holding characters outside the alphabet in data URLs,
+  inline references and the GitHub, Jupyter and Databricks backends, rather
+  than decoding whatever is left once they are dropped.
+
 - Accept bare relative filenames in lists of local destinations for async ``get``.
 
 - Reject Git paths below files and preserve complete file names in Git metadata.

@@ -24,6 +24,7 @@ from fsspec.core import filesystem, open, split_protocol
 from fsspec.implementations.asyn_wrapper import AsyncFileSystemWrapper
 from fsspec.utils import (
     check_contained,
+    decode_base64,
     isfilelike,
     merge_offset_ranges,
     other_paths,
@@ -72,7 +73,7 @@ def _decode_inline(part):
     if isinstance(part, str):
         part = part.encode()
     if part.startswith(b"base64:"):
-        return base64.b64decode(part[7:])
+        return decode_base64(part[7:])
     return part
 
 
@@ -1072,7 +1073,7 @@ class ReferenceFileSystem(AsyncFileSystem):
         for k, v in references.get("refs", {}).items():
             if isinstance(v, str):
                 if v.startswith("base64:"):
-                    self.references[k] = base64.b64decode(v[7:])
+                    self.references[k] = decode_base64(v[7:])
                 self.references[k] = v
             elif isinstance(v, dict):
                 self.references[k] = json.dumps(v)

@@ -16,6 +16,7 @@ from fsspec.utils import (
     can_be_local,
     check_contained,
     common_prefix,
+    decode_base64,
     get_file_extension,
     get_protocol,
     glob_translate,
@@ -1095,3 +1096,32 @@ def test_check_contained_rejects_intermediate_symlink_escape(tmp_path, m):
             m.get(rpath, str(dest), **kwargs)
         assert not (dest.parent / "sibling").exists()
         assert not (dest / "plain.txt").exists()
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        "SGVs!!!bG8=",
+        "SGVsbG8=!",
+        "SGVs<bG8=",
+        "SGVs-bG8_",
+        "SGVsbG8\u00e9",
+    ],
+)
+def test_decode_base64_rejects_characters_outside_the_alphabet(payload):
+    # b64decode() drops them instead of failing, decoding each of these as the
+    # bytes of "Hello" that are left once they are gone
+    with pytest.raises(ValueError):
+        decode_base64(payload)
+    with pytest.raises(ValueError):
+        decode_base64(payload.encode())
+
+
+@pytest.mark.parametrize(
+    "payload", ["SGVsbG8=", "SGVs\r\nbG8=\n", " SGVsbG8= ", "SGVs\tbG8=\x0b\x0c"]
+)
+def test_decode_base64_allows_wrapped_payloads(payload):
+    # line breaks are how encoders wrap long content, and the data-URL grammar
+    # allows space around the payload
+    assert decode_base64(payload) == b"Hello"
+    assert decode_base64(payload.encode()) == b"Hello"
