@@ -233,9 +233,12 @@ class TestAnyArchive:
             fs = fsspec.filesystem(scenario.protocol, fo=archive)
             assert fs.find("") == []
             assert fs.find("", withdirs=True) == []
-            with pytest.raises(FileNotFoundError):
-                fs.info("")
             assert fs.ls("") == []
+            # the root is a directory whether or not the archive has members
+            for root in ["", "/"]:
+                assert fs.info(root) == {"name": "", "type": "directory", "size": 0}
+                assert fs.isdir(root)
+                assert fs.exists(root)
 
     def test_glob(self, scenario: ArchiveTestScenario):
         with scenario.provider(archive_data) as archive:
@@ -267,6 +270,16 @@ class TestAnyArchive:
             assert fs._all_dirnames(["f1", "d1/f1", "d1/f2"]) == {"d1"}
             assert fs._all_dirnames(["f1", "d1/f1", "d2/f1"]) == {"d1", "d2"}
             assert fs._all_dirnames(["d1/d1/d1/f1"]) == {"d1", "d1/d1", "d1/d1/d1"}
+
+    def test_all_dirnames_deeply_nested(self, scenario: ArchiveTestScenario):
+        import sys
+
+        depth = sys.getrecursionlimit() + 10
+        member = "d/" * depth + "data.txt"
+        with scenario.provider({member: b"archive data"}) as archive:
+            fs = fsspec.filesystem(scenario.protocol, fo=archive)
+            assert fs.ls("", detail=False) == ["d"]
+            assert fs.cat(member) == b"archive data"
 
     def test_ls(self, scenario: ArchiveTestScenario):
         with scenario.provider(archive_data) as archive:
