@@ -191,6 +191,10 @@ known_implementations = {
         "class": "ocifs.OCIFileSystem",
         "err": "Install ocifs to access OCI Data Lake",
     },
+    "opendal": {
+        "class": "opendalfs.OpendalFileSystem",
+        "err": "Install opendalfs to access Apache OpenDAL backends",
+    },
     "oss": {
         "class": "ossfs.OSSFileSystem",
         "err": "Install ossfs to access Alibaba Object Storage System",

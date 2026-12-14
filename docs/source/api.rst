@@ -243,6 +243,7 @@ documentation carefully before using any particular package.
 - `obstore`_: zero-dependency access to Amazon S3, Google Cloud Storage, and Azure Blob Storage using the underlying Rust `object_store`_ library, with protocols "s3://", "gs://", and "abfs://".
 - `ocifs`_ for access to Oracle Cloud Object Storage, with protocol "oci://"
 - `ocilake`_ for OCI Data Lake storage
+- `opendalfs`_: Rust-backed access to cloud and remote storage via `Apache OpenDAL`_, with protocols "opendal://" and "opendal+<service>://"
 - `ossfs`_ for Alibaba Cloud (Aliyun) Object Storage System (OSS)
 - `p9fs`_ for 9P (Plan 9 Filesystem Protocol) servers
 - `PyAthena`_ for S3 access to Amazon Athena, with protocol "s3://" or "s3a://"
@@ -283,8 +284,10 @@ documentation carefully before using any particular package.
 .. _msgraphfs: https://github.com/acsone/msgraphfs
 .. _object_store: https://docs.rs/object_store/latest/object_store/
 .. _obstore: https://developmentseed.org/obstore/latest/
+.. _Apache OpenDAL: https://opendal.apache.org/
 .. _ocifs: https://ocifs.readthedocs.io/en/latest/
 .. _ocilake: https://github.com/oracle/ocifs
+.. _opendalfs: https://opendalfs.readthedocs.io/
 .. _ossfs: https://github.com/fsspec/ossfs
 .. _p9fs: https://github.com/pbchekin/p9fs-py
 .. _PyAthena: https://github.com/laughingman7743/PyAthena
