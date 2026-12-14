@@ -1413,6 +1413,50 @@ def test_cached_write(protocol):
 
 
 @pytest.mark.parametrize("protocol", ["simplecache", "filecache"])
+def test_cached_batch_write_uploads_once(protocol, tmp_path, m, monkeypatch):
+    files = fsspec.open_files(
+        [f"{protocol}::memory://out/{i}" for i in range(2)],
+        "wb",
+        **{protocol: {"cache_storage": str(tmp_path)}},
+    )
+    uploads = []
+    put = files.fs.fs.put
+
+    def record_put(sources, targets):
+        put(sources, targets)
+        uploads.append([m.cat_file(path) for path in targets])
+
+    monkeypatch.setattr(files.fs.fs, "put", record_put)
+    with files as handles:
+        handles[0].write(b"first")
+        handles[1].write(b"second")
+
+    assert uploads == [[b"first", b"second"]]
+    assert all(f.closed for f in handles)
+    assert all(not os.path.exists(f.name) for f in handles)
+
+
+@pytest.mark.parametrize("protocol", ["simplecache", "filecache"])
+def test_cached_batch_write_upload_failure(protocol, tmp_path, monkeypatch):
+    files = fsspec.open_files(
+        [f"{protocol}::memory://out/{i}" for i in range(2)],
+        "wb",
+        **{protocol: {"cache_storage": str(tmp_path)}},
+    )
+
+    def fail_put(sources, targets):
+        raise OSError("upload failed")
+
+    monkeypatch.setattr(files.fs.fs, "put", fail_put)
+    with pytest.raises(OSError, match="upload failed"):
+        with files as handles:
+            handles[0].write(b"first")
+            handles[1].write(b"second")
+
+    assert all(f.closed for f in handles)
+
+
+@pytest.mark.parametrize("protocol", ["simplecache", "filecache"])
 def test_cached_append_text(protocol):
     fn = "memory://afile"
     with fsspec.open(fn, "w") as f:

@@ -658,6 +658,8 @@ class WholeFileCacheFileSystem(CachingFileSystem):
         paths = [of.path for of in open_files]
         self._mkcache()
         if "r" not in open_files.mode:
+            # commit_many owns the upload, even if a caller closes a handle early.
+            kwargs["autocommit"] = False
             return [
                 LocalTempFile(
                     self.fs,
@@ -725,10 +727,12 @@ class WholeFileCacheFileSystem(CachingFileSystem):
         return files
 
     def commit_many(self, open_files):
+        # Flush all buffered writes before the backend reads the local files.
+        with ExitStack() as stack:
+            for f in open_files:
+                stack.callback(f.close)
         self.fs.put([f.fn for f in open_files], [f.path for f in open_files])
-        [f.close() for f in open_files]
         for f in open_files:
-            # in case autocommit is off, and so close did not already delete
             try:
                 os.remove(f.name)
             except FileNotFoundError:
