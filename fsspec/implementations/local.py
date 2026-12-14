@@ -7,6 +7,7 @@ import shutil
 import stat
 import tempfile
 from functools import lru_cache
+from glob import has_magic
 
 from fsspec.compression import compr
 from fsspec.core import get_compression
@@ -229,8 +230,21 @@ class LocalFileSystem(AbstractFileSystem):
         if not isinstance(path, list):
             path = [path]
 
+        paths = []
         for p in path:
             p = self._strip_protocol(p)
+            # Expand glob patterns like AbstractFileSystem.rm does, but keep a
+            # path that exists as written, so names with "*", "?" or "[" work.
+            if has_magic(p) and not osp.lexists(p):
+                matches = self.glob(p)
+                if not matches:
+                    raise FileNotFoundError(p)
+                # delete files inside a matched directory before the directory
+                paths.extend(sorted(matches, reverse=True))
+            else:
+                paths.append(p)
+
+        for p in paths:
             if self.isdir(p) and not self.islink(p):
                 if not recursive:
                     raise ValueError("Cannot delete directory, set recursive=True")

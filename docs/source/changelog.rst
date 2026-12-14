@@ -26,6 +26,9 @@ Enhancements
 
 Fixes
 
+- ``LocalFileSystem.rm`` expands glob patterns, as other filesystems do; a
+  path that exists as written is still removed literally.
+
 - Honor encoding, error handling and newline options in cached batch text reads,
   closing earlier readers if opening the batch fails.
 
