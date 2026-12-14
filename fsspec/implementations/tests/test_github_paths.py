@@ -192,3 +192,31 @@ def test_open_directory(github_contents, monkeypatch, contents):
 
     with pytest.raises(IsADirectoryError, match="data"):
         fs.open("data", "rb")
+
+
+@pytest.mark.parametrize(
+    "payload,expected",
+    [
+        ("SGVsbG8=", b"Hello"),
+        ("SGVs\r\n bG8=", b"Hello"),
+        ("", b""),
+        ("SGVs!!!bG8=", None),
+    ],
+)
+def test_open_inline_base64_payloads(github_contents, monkeypatch, payload, expected):
+    # b64decode() used to drop the characters outside the alphabet and hand back
+    # the bytes of b"Hello" left behind, so the contents API could disagree with
+    # a strict reader about the same blob
+    fs, _, _ = github_contents
+    response = requests.Response()
+    response.status_code = 200
+    response._content = json.dumps({"encoding": "base64", "content": payload}).encode()
+    monkeypatch.setattr(requests, "get", lambda *args, **kwargs: response)
+    fs.http_fs = None
+
+    if expected is None:
+        with pytest.raises(ValueError):
+            fs.open("file.txt", "rb")
+    else:
+        with fs.open("file.txt", "rb") as stream:
+            assert stream.read() == expected
