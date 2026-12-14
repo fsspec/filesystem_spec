@@ -2466,6 +2466,37 @@ def test_write_transaction_failed_upload_ends_transaction(
     assert m.cat("/next-transaction") == b"committed"
 
 
+@pytest.mark.parametrize("protocol", ["simplecache", "filecache"])
+def test_exclusive_open_checks_backend(protocol, tmp_path, m):
+    m.pipe_file("/existing", b"original")
+    fs = fsspec.filesystem(protocol, fs=m, cache_storage=str(tmp_path))
+
+    with pytest.raises(FileExistsError):
+        with fs.open("/existing", "xb") as f:
+            f.write(b"replacement")
+    assert m.cat_file("/existing") == b"original"
+
+    with fs.open("/new", "xb") as f:
+        f.write(b"created")
+    assert m.cat_file("/new") == b"created"
+
+
+@pytest.mark.parametrize("protocol", ["simplecache", "filecache"])
+def test_exclusive_open_many_checks_before_staging(protocol, tmp_path, m):
+    m.pipe_file("/existing", b"original")
+    files = fsspec.open_files(
+        [f"{protocol}::memory://new", f"{protocol}::memory://existing"],
+        "xb",
+        **{protocol: {"cache_storage": str(tmp_path)}},
+    )
+    with pytest.raises(FileExistsError):
+        with files:
+            pass
+    assert m.cat_file("/existing") == b"original"
+    assert not m.exists("/new")
+    assert not list(tmp_path.iterdir())
+
+
 def test_simplecache_pipe_file_create_mode(tmp_path):
     fs = fsspec.filesystem(
         "simplecache", target_protocol="memory", cache_storage=str(tmp_path)

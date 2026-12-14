@@ -657,6 +657,11 @@ class WholeFileCacheFileSystem(CachingFileSystem):
     def open_many(self, open_files, **kwargs):
         paths = [of.path for of in open_files]
         self._mkcache()
+        if "x" in open_files.mode:
+            # Check every destination before creating any local staging files.
+            for path in paths:
+                if self.fs.exists(path):
+                    raise FileExistsError(path)
         if "r" not in open_files.mode:
             return [
                 LocalTempFile(
@@ -871,6 +876,8 @@ class WholeFileCacheFileSystem(CachingFileSystem):
 
     def _open(self, path, mode="rb", **kwargs):
         path = self._strip_protocol(path)
+        if "x" in mode and self.fs.exists(path):
+            raise FileExistsError(path)
         # For read (or append), (try) download from remote
         if "r" in mode or "a" in mode:
             cached = self._check_file(path)
@@ -1187,6 +1194,8 @@ class SimpleCacheFileSystem(WholeFileCacheFileSystem):
 
     def _open(self, path, mode="rb", **kwargs):
         path = self._strip_protocol(path)
+        if "x" in mode and self.fs.exists(path):
+            raise FileExistsError(path)
         sha = self._mapper(path)
 
         # For read (or append), (try) download from remote
