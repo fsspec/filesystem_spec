@@ -1424,3 +1424,13 @@ def test_find_details_stale_parent_preserves_missing_file_error():
     fs.pipe_file("data/b", b"b")
     with pytest.raises(FileNotFoundError, match="data/b"):
         fs.find("", detail=True)
+
+
+def test_inline_reference_rejects_invalid_base64():
+    # the stored form is decoded on read, and b64decode() drops characters
+    # outside the alphabet rather than failing, so this read as b"hello"
+    fs = fsspec.filesystem("reference", fo={"a": "base64:aGVs!!!bG8="})
+    with pytest.raises(ValueError):
+        fs.cat("a")
+    with pytest.raises(ValueError):
+        fs.size("a")

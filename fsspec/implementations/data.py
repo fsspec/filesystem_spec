@@ -4,7 +4,7 @@ import re
 from urllib.parse import unquote_to_bytes
 
 from fsspec import AbstractFileSystem
-from fsspec.utils import stringify_path
+from fsspec.utils import decode_base64, stringify_path
 
 
 class DataFileSystem(AbstractFileSystem):
@@ -44,7 +44,7 @@ class DataFileSystem(AbstractFileSystem):
         # Strip the fragment before decoding so an encoded %23 remains data.
         pref, data = path.split("#", 1)[0].split(",", 1)
         if re.search(r"; *base64$", pref.rstrip(" \t\n\r\f"), re.IGNORECASE | re.ASCII):
-            return base64.b64decode(unquote_to_bytes(data))[start:end]
+            return decode_base64(unquote_to_bytes(data))[start:end]
         return unquote_to_bytes(data)[start:end]
 
     def info(self, path, **kwargs):

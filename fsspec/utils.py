@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import base64
 import contextlib
 import ctypes
 import logging
@@ -720,6 +721,25 @@ def mirror_from(
 @contextlib.contextmanager
 def nullcontext(obj: T) -> Iterator[T]:
     yield obj
+
+
+# RFC 2045 wraps encoded content at 76 characters and the data-URL grammar
+# allows space around the payload, so whitespace is the only thing outside the
+# alphabet that a conforming producer puts in one.
+_BASE64_SPACE = b" \t\n\r\v\f"
+
+
+def decode_base64(data: str | bytes) -> bytes:
+    """Decode base64 content, rejecting characters outside the alphabet.
+
+    ``base64.b64decode`` drops anything that is not base64 rather than failing,
+    so a payload with other characters in it still decodes, to bytes no strict
+    decoder returns for the same input. Line breaks and space are removed
+    first, since producers do add those.
+    """
+    if isinstance(data, str):
+        data = data.encode()
+    return base64.b64decode(data.translate(None, _BASE64_SPACE), validate=True)
 
 
 def parse_content_range_header(

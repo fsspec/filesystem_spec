@@ -8,6 +8,7 @@ from requests.adapters import HTTPAdapter, Retry
 
 from fsspec import AbstractFileSystem
 from fsspec.spec import AbstractBufferedFile
+from fsspec.utils import decode_base64
 
 
 class DatabricksException(Exception):
@@ -397,7 +398,7 @@ class DatabricksFileSystem(AbstractFileSystem):
                 endpoint="read",
                 json={"path": path, "offset": start, "length": end - start},
             )
-            return base64.b64decode(r["data"])
+            return decode_base64(r["data"])
         except DatabricksException as e:
             if e.error_code == "RESOURCE_DOES_NOT_EXIST":
                 raise FileNotFoundError(e.message) from e

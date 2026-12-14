@@ -163,3 +163,29 @@ def test_data_url_accepts_read_modes(mode, expected):
         assert stream.read() == expected
         stream.seek(0)
         assert stream.read() == expected
+
+
+@pytest.mark.parametrize(
+    "payload", ["SGVs!!!bG8=", "SGVsbG8=$", "SGVs<bG8=", "SGVs%3CbG8%3D"]
+)
+def test_base64_data_url_rejects_other_characters(payload):
+    # these all used to read as b"Hello", because b64decode() drops characters
+    # outside the alphabet rather than refusing the payload
+    uri = f"data:text/plain;base64,{payload}"
+    with pytest.raises(ValueError):
+        with fsspec.open(uri, "rb"):
+            pass
+    fs, path = fsspec.core.url_to_fs(uri)
+    with pytest.raises(ValueError):
+        fs.info(path)
+
+
+@pytest.mark.parametrize(
+    "payload", ["SGVsbG8=", "SGVs\r\nbG8=", "%0ASGVsbG8%3D%0A", " SGVsbG8= "]
+)
+def test_base64_data_url_allows_wrapped_payloads(payload):
+    uri = f"data:text/plain;base64,{payload}"
+    with fsspec.open(uri, "rb") as stream:
+        assert stream.read() == b"Hello"
+    fs, path = fsspec.core.url_to_fs(uri)
+    assert fs.info(path)["size"] == 5
