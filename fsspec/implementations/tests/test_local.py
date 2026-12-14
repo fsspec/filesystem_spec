@@ -1377,6 +1377,26 @@ def test_rm_literal_name_with_glob_characters(tmpdir):
     assert fs.ls(root, detail=False) == [f"{root}/data1.txt"]
 
 
+@pytest.mark.parametrize("patterns", [["*.txt", "a*"], ["a*", "*.txt"]])
+def test_rm_overlapping_globs(tmp_path, patterns):
+    fs = LocalFileSystem()
+    for name in ["a.txt", "b.txt", "keep.csv"]:
+        fs.pipe_file(str(tmp_path / name), b"x")
+    fs.rm([str(tmp_path / pattern) for pattern in patterns])
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["keep.csv"]
+
+
+def test_rm_glob_matches_inside_deleted_dir(tmpdir):
+    fs = LocalFileSystem(auto_mkdir=True)
+    root = make_path_posix(str(tmpdir))
+    for name in ["d/f.txt", "d/g.txt", "keep.csv"]:
+        fs.pipe_file(f"{root}/{name}", b"x")
+
+    # the first pattern removes d, so the matches of the second are gone
+    fs.rm([f"{root}/d*", f"{root}/d/*"], recursive=True)
+    assert fs.ls(root, detail=False) == [f"{root}/keep.csv"]
+
+
 def test_rm_recursive_maxdepth_keeps_deeper_files(tmpdir):
     fs = LocalFileSystem()
     src = make_path_posix(str(tmpdir / "src"))

@@ -230,7 +230,9 @@ class LocalFileSystem(AbstractFileSystem):
         if not isinstance(path, list):
             path = [path]
 
-        paths = []
+        # path -> whether it came from a glob match; a dict keeps the order
+        # and drops paths matched by more than one pattern
+        paths = {}
         for p in path:
             p = self._strip_protocol(p)
             # Expand glob patterns like AbstractFileSystem.rm does, but keep a
@@ -240,11 +242,15 @@ class LocalFileSystem(AbstractFileSystem):
                 if not matches:
                     raise FileNotFoundError(p)
                 # delete files inside a matched directory before the directory
-                paths.extend(sorted(matches, reverse=True))
+                for m in sorted(matches, reverse=True):
+                    paths.setdefault(m, True)
             else:
-                paths.append(p)
+                paths.setdefault(p, False)
 
-        for p in paths:
+        for p, from_glob in paths.items():
+            if from_glob and not osp.lexists(p):
+                # already removed together with a matched parent directory
+                continue
             if self.isdir(p) and not self.islink(p):
                 if not recursive:
                     raise ValueError("Cannot delete directory, set recursive=True")
