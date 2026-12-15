@@ -1,6 +1,6 @@
 from .. import filesystem
 from ..asyn import AsyncFileSystem
-from ..utils import _escapes_root, stringify_path
+from ..utils import _accepts_keyword, _escapes_root, stringify_path
 from .asyn_wrapper import AsyncFileSystemWrapper
 from .cached import CachingFileSystem
 from .chained import ChainedFileSystem
@@ -426,12 +426,32 @@ class DirFileSystem(AsyncFileSystem, ChainedFileSystem):
         return self._relpath(ret)
 
     async def _expand_path(self, path, *args, **kwargs):
-        return self._relpath(
-            await self.fs._expand_path(self._join(path), *args, **kwargs)
-        )
+        entries = kwargs.get("_entries")
+        if entries is None:
+            return self._relpath(
+                await self.fs._expand_path(self._join(path), *args, **kwargs)
+            )
+        underlying_entries = {}
+        if _accepts_keyword(self.fs._expand_path, "_entries"):
+            kwargs["_entries"] = underlying_entries
+        else:
+            kwargs.pop("_entries", None)
+        paths = await self.fs._expand_path(self._join(path), *args, **kwargs)
+        entries.update(self._relpath_detail(underlying_entries))
+        return self._relpath(paths)
 
     def expand_path(self, path, *args, **kwargs):
-        return self._relpath(self.fs.expand_path(self._join(path), *args, **kwargs))
+        entries = kwargs.get("_entries")
+        if entries is None:
+            return self._relpath(self.fs.expand_path(self._join(path), *args, **kwargs))
+        underlying_entries = {}
+        if _accepts_keyword(self.fs.expand_path, "_entries"):
+            kwargs["_entries"] = underlying_entries
+        else:
+            kwargs.pop("_entries", None)
+        paths = self.fs.expand_path(self._join(path), *args, **kwargs)
+        entries.update(self._relpath_detail(underlying_entries))
+        return self._relpath(paths)
 
     async def _mkdir(self, path, *args, **kwargs):
         return await self.fs._mkdir(self._join(path), *args, **kwargs)

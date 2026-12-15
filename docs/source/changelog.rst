@@ -74,6 +74,7 @@ Fixes
 - Avoid empty backend range requests at EOF with the first-chunk cache.
 
 - Forward per-call reference ``cat_file`` options to the target filesystem.
+- Copy virtual directories separately during recursive copies and moves (#2447).
 
 - Leave out passwords in nested options such as ``target_options`` when
   serializing with ``include_password=False``.

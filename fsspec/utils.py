@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import contextlib
 import ctypes
+import inspect
 import logging
 import math
 import os
@@ -25,6 +26,27 @@ if TYPE_CHECKING:
 DEFAULT_BLOCK_SIZE = 5 * 2**20
 
 T = TypeVar("T")
+
+
+def _accepts_keyword(method, keyword):
+    """Whether a method accepts a keyword argument, including via ``**kwargs``."""
+    try:
+        parameters = inspect.signature(method).parameters.values()
+    except (TypeError, ValueError):
+        return False
+    return any(
+        parameter.name == keyword or parameter.kind is inspect.Parameter.VAR_KEYWORD
+        for parameter in parameters
+    )
+
+
+def _is_copy_directory(path, info, sep="/"):
+    """Whether a recursive-copy entry is a directory rather than an object.
+
+    Some object-store backends report a slash-suffixed directory marker object
+    as a directory. Preserve that object during copies and moves.
+    """
+    return info.get("type") == "directory" and not path.endswith(sep)
 
 
 def _unquote_userinfo(value: str) -> str:
