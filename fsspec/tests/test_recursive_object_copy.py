@@ -3,6 +3,7 @@ import pytest
 from fsspec.asyn import AsyncFileSystem
 from fsspec.implementations.dirfs import DirFileSystem
 from fsspec.implementations.memory import MemoryFileSystem
+from fsspec.spec import AbstractFileSystem
 
 
 class ObjectStoreMemoryFS(MemoryFileSystem):
@@ -484,3 +485,98 @@ async def test_single_file_destination_preserves_relative_name(
         )
 
         fs.cp_file.assert_called_once_with(source, expected)
+
+
+class PrefixObjectStoreFS(AbstractFileSystem):
+    """A flat store that can contain a key and keys beneath that key."""
+
+    def __init__(self):
+        super().__init__(skip_instance_cache=True)
+        self.objects = {
+            "bucket/src/overlap": b"FILE",
+            "bucket/src/overlap/child": b"CHILD",
+            "bucket/src/peer": b"PEER",
+        }
+
+    def isdir(self, path):
+        prefix = path.rstrip("/") + "/"
+        return any(key.startswith(prefix) for key in self.objects)
+
+    def info(self, path, **kwargs):
+        path = path.rstrip("/")
+        if path in self.objects:
+            return {"name": path, "type": "file"}
+        if self.isdir(path):
+            return {"name": path, "type": "directory"}
+        raise FileNotFoundError(path)
+
+    def ls(self, path, detail=True, **kwargs):
+        prefix = path.rstrip("/") + "/"
+        entries = []
+        for key in self.objects:
+            if not key.startswith(prefix):
+                continue
+            relative = key[len(prefix) :]
+            if "/" in relative:
+                entry = {"name": prefix + relative.split("/")[0], "type": "directory"}
+                if entry not in entries:
+                    entries.append(entry)
+            else:
+                entries.append({"name": key, "type": "file"})
+        if not entries:
+            raise FileNotFoundError(path)
+        return entries if detail else [entry["name"] for entry in entries]
+
+    def cp_file(self, source, destination, **kwargs):
+        self.objects[destination] = self.objects[source]
+
+    def makedirs(self, path, exist_ok=False):
+        pass
+
+    def rm_file(self, path):
+        self.objects.pop(path, None)
+
+
+@pytest.mark.parametrize("operation", ["copy", "mv"])
+@pytest.mark.parametrize("source", ["bucket/src", "bucket/src/*"])
+@pytest.mark.parametrize("asynchronous", [False, True])
+def test_recursive_copy_and_move_preserve_object_also_used_as_prefix(
+    operation, source, asynchronous
+):
+    store = PrefixObjectStoreFS()
+    if asynchronous:
+
+        class AsyncStore(AsyncFileSystem):
+            async def _ls(self, path, detail=True, **kwargs):
+                return store.ls(path, detail=detail, **kwargs)
+
+            async def _info(self, path, **kwargs):
+                return store.info(path, **kwargs)
+
+            async def _isdir(self, path, **kwargs):
+                return store.isdir(path)
+
+            async def _cp_file(self, source, destination, **kwargs):
+                store.cp_file(source, destination, **kwargs)
+
+            async def _makedirs(self, path, exist_ok=False):
+                pass
+
+            async def _rm_file(self, path, **kwargs):
+                store.rm_file(path)
+
+        fs = AsyncStore(skip_instance_cache=True)
+    else:
+        fs = store
+
+    getattr(fs, operation)(
+        source,
+        "bucket/dst",
+        recursive=True,
+        **({"on_error": "raise"} if operation == "copy" else {}),
+    )
+
+    expected = {"overlap": b"FILE", "overlap/child": b"CHILD", "peer": b"PEER"}
+    for key, value in expected.items():
+        assert store.objects["bucket/dst/" + key] == value
+        assert ("bucket/src/" + key in store.objects) == (operation == "copy")

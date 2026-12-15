@@ -631,9 +631,7 @@ class AsyncFileSystem(AbstractFileSystem):
                 and not has_magic(path1)
                 and len(paths1) == 1
                 and "type" in entries.get(paths1[0], {})
-                and not _is_copy_directory(
-                    paths1[0], entries[paths1[0]], self.sep
-                )
+                and not _is_copy_directory(paths1[0], entries[paths1[0]], self.sep)
             ):
                 root = self._strip_protocol(path1).rstrip(self.sep)
                 prefix = root + self.sep
@@ -650,9 +648,7 @@ class AsyncFileSystem(AbstractFileSystem):
             self._copy_path(
                 p1,
                 p2,
-                is_directory=_is_copy_directory(
-                    p1, entries.get(p1, {}), self.sep
-                ),
+                is_directory=_is_copy_directory(p1, entries.get(p1, {}), self.sep),
                 **kwargs,
             )
             for p1, p2 in zip(paths1, paths2)
@@ -1177,9 +1173,12 @@ class AsyncFileSystem(AbstractFileSystem):
 
         # async for?
         async for _, dirs, files in self._walk(path, maxdepth, detail=True, **kwargs):
+            # A flat object store can contain both an object and a virtual
+            # directory with the same name. Keep the file entry when the
+            # names collide so recursive copies do not silently omit it.
             if withdirs:
-                files.update(dirs)
-            out.update({info["name"]: info for name, info in files.items()})
+                out.update({info["name"]: info for info in dirs.values()})
+            out.update({info["name"]: info for info in files.values()})
         if not out and (await self._isfile(path)):
             # walk works on directories, but find should also return [path]
             # when path happens to be a file
@@ -1242,7 +1241,11 @@ class AsyncFileSystem(AbstractFileSystem):
                                 maxdepth=maxdepth - 1 if maxdepth is not None else None,
                                 assume_literal=True,
                                 withdirs=withdirs,
-                                **({"_entries": _entries} if _entries is not None else {}),
+                                **(
+                                    {"_entries": _entries}
+                                    if _entries is not None
+                                    else {}
+                                ),
                             )
                         )
                     continue

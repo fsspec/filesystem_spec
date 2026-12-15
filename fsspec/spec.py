@@ -604,9 +604,12 @@ class AbstractFileSystem(metaclass=_Cached):
             out[path] = self.info(path)
 
         for _, dirs, files in self.walk(path, maxdepth, detail=True, **kwargs):
+            # A flat object store can contain both an object and a virtual
+            # directory with the same name. Keep the file entry when the
+            # names collide so recursive copies do not silently omit it.
             if withdirs:
-                files.update(dirs)
-            out.update({info["name"]: info for name, info in files.items()})
+                out.update({info["name"]: info for info in dirs.values()})
+            out.update({info["name"]: info for info in files.values()})
         if not out and self.isfile(path):
             # walk works on directories, but find should also return [path]
             # when path happens to be a file
@@ -1328,9 +1331,7 @@ class AbstractFileSystem(metaclass=_Cached):
                 and not has_magic(path1)
                 and len(paths1) == 1
                 and "type" in entries.get(paths1[0], {})
-                and not _is_copy_directory(
-                    paths1[0], entries[paths1[0]], self.sep
-                )
+                and not _is_copy_directory(paths1[0], entries[paths1[0]], self.sep)
             ):
                 root = self._strip_protocol(path1).rstrip(self.sep)
                 prefix = root + self.sep
@@ -1346,9 +1347,7 @@ class AbstractFileSystem(metaclass=_Cached):
                 if (
                     recursive
                     and not explicit_paths
-                    and _is_copy_directory(
-                        p1, entries.get(p1, {}), self.sep
-                    )
+                    and _is_copy_directory(p1, entries.get(p1, {}), self.sep)
                 ):
                     self.makedirs(p2, exist_ok=True)
                 else:
@@ -1421,7 +1420,11 @@ class AbstractFileSystem(metaclass=_Cached):
                                 maxdepth=maxdepth - 1 if maxdepth is not None else None,
                                 assume_literal=True,
                                 withdirs=withdirs,
-                                **({"_entries": _entries} if _entries is not None else {}),
+                                **(
+                                    {"_entries": _entries}
+                                    if _entries is not None
+                                    else {}
+                                ),
                                 **kwargs,
                             )
                         )
