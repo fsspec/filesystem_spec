@@ -248,7 +248,9 @@ class LocalFileSystem(AbstractFileSystem):
                 paths.setdefault(p, False)
 
         # check everything first, so that nothing is deleted when this fails
-        for p in paths:
+        for p, from_glob in paths.items():
+            if not from_glob:
+                os.lstat(p)  # raises FileNotFoundError if p is missing
             if self.isdir(p) and not self.islink(p):
                 if not recursive:
                     raise ValueError("Cannot delete directory, set recursive=True")

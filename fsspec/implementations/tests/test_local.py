@@ -1412,6 +1412,16 @@ def test_rm_glob_matching_directory_deletes_nothing(tmpdir):
     assert fs.find(root) == before
 
 
+def test_rm_missing_path_deletes_nothing(tmpdir):
+    fs = LocalFileSystem()
+    root = make_path_posix(str(tmpdir))
+    fs.pipe_file(f"{root}/a.txt", b"x")
+
+    with pytest.raises(FileNotFoundError):
+        fs.rm([f"{root}/a.txt", f"{root}/missing.txt"])
+    assert fs.ls(root, detail=False) == [f"{root}/a.txt"]
+
+
 def test_rm_recursive_maxdepth_keeps_deeper_files(tmpdir):
     fs = LocalFileSystem()
     src = make_path_posix(str(tmpdir / "src"))
