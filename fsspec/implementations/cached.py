@@ -658,16 +658,21 @@ class WholeFileCacheFileSystem(CachingFileSystem):
         paths = [of.path for of in open_files]
         self._mkcache()
         if "r" not in open_files.mode:
-            return [
-                LocalTempFile(
-                    self.fs,
-                    path,
-                    mode=open_files.mode,
-                    fn=os.path.join(self.storage[-1], self._mapper(path)),
-                    **kwargs,
-                )
-                for path in paths
-            ]
+            files = []
+            with ExitStack() as stack:
+                for path in paths:
+                    file = LocalTempFile(
+                        self.fs,
+                        path,
+                        mode=open_files.mode,
+                        fn=os.path.join(self.storage[-1], self._mapper(path)),
+                        **kwargs,
+                    )
+                    stack.callback(file.discard)
+                    files.append(file)
+                # OpenFiles owns the staged files once the whole batch is open.
+                stack.pop_all()
+            return files
 
         if self.compression:
             raise NotImplementedError
