@@ -436,18 +436,17 @@ class MemoryFileSystem(AbstractFileSystem):
         else:
             path = [self._strip_protocol(p) for p in path]
         paths = self.expand_path(path, recursive=recursive, maxdepth=maxdepth)
-        # A non-recursive expand keeps a literal path whether or not it exists,
-        # so record what exists before anything is deleted.
-        existed = {p for p in paths if self.exists(p)}
+        # Only non-recursive expansion can keep missing literal paths. Check
+        # files directly: exists() scans the whole store for implied directories.
+        missing = set()
+        if not recursive:
+            missing = {p for p in paths if p not in self.store and not self.exists(p)}
         for p in reversed(paths):
             if self.isfile(p):
                 self.rm_file(p)
             elif not self.exists(p):
-                # A directory that is not in self.pseudo_dirs only exists while it
-                # has files under it, so deleting those files earlier in this loop
-                # makes it vanish. That is expected; a path that never existed is
-                # not, and raises like rm_file and the other filesystems do.
-                if p not in existed:
+                # An implied directory can vanish as its children are removed.
+                if p in missing:
                     raise FileNotFoundError(p)
                 continue
             elif maxdepth is not None and self.ls(p, detail=False):
