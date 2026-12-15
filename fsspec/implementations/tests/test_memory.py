@@ -1386,6 +1386,34 @@ def test_find_does_not_scan_per_directory(m):
     assert spy.call_count == 0
 
 
+@pytest.mark.parametrize("recursive", [False, True])
+def test_rm_does_not_scan_store_per_file(m, monkeypatch, recursive):
+    class CountingStore(dict):
+        scans = 0
+
+        def __iter__(self):
+            self.scans += 1
+            return super().__iter__()
+
+        def items(self):
+            self.scans += 1
+            return super().items()
+
+    store = CountingStore()
+    monkeypatch.setattr(m, "store", store)
+
+    def count_scans(n):
+        paths = [f"/data/{i}" for i in range(n)]
+        for path in paths:
+            m.pipe_file(path, b"x")
+        store.scans = 0
+        m.rm("/data" if recursive else paths, recursive=recursive)
+        assert not store
+        return store.scans
+
+    assert count_scans(20) == count_scans(1)
+
+
 def test_rm_missing_path_raises(m):
     with pytest.raises(FileNotFoundError):
         m.rm("/missing")
@@ -1395,6 +1423,12 @@ def test_rm_list_with_missing_path_raises(m):
     m.pipe("/present", b"data")
     with pytest.raises(FileNotFoundError):
         m.rm(["/present", "/missing"])
+
+
+def test_rm_list_with_implicit_parent(m):
+    m.pipe_file("/implicit/file", b"data")
+    m.rm(["/implicit", "/implicit/file"])
+    assert not m.exists("/implicit")
 
 
 def test_rm_recursive_still_removes_implicit_parents(m):
