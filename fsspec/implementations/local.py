@@ -247,15 +247,19 @@ class LocalFileSystem(AbstractFileSystem):
             else:
                 paths.setdefault(p, False)
 
-        for p, from_glob in paths.items():
-            if from_glob and not osp.lexists(p):
-                # already removed together with a matched parent directory
-                continue
+        # check everything first, so that nothing is deleted when this fails
+        for p in paths:
             if self.isdir(p) and not self.islink(p):
                 if not recursive:
                     raise ValueError("Cannot delete directory, set recursive=True")
                 if osp.abspath(p) == os.getcwd():
                     raise ValueError("Cannot delete current working directory")
+
+        for p, from_glob in paths.items():
+            if from_glob and not osp.lexists(p):
+                # already removed together with a matched parent directory
+                continue
+            if self.isdir(p) and not self.islink(p):
                 if maxdepth is None:
                     shutil.rmtree(p)
                 else:

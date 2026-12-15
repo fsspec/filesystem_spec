@@ -1397,6 +1397,21 @@ def test_rm_glob_matches_inside_deleted_dir(tmpdir):
     assert fs.ls(root, detail=False) == [f"{root}/keep.csv"]
 
 
+def test_rm_glob_matching_directory_deletes_nothing(tmpdir):
+    fs = LocalFileSystem(auto_mkdir=True)
+    root = make_path_posix(str(tmpdir))
+    for name in ["a.txt", "b_dir/f.txt", "c.txt"]:
+        fs.pipe_file(f"{root}/{name}", b"x")
+    before = fs.find(root)
+
+    # the directory is found before any of the files is deleted
+    with pytest.raises(ValueError, match="recursive=True"):
+        fs.rm(f"{root}/*")
+    with pytest.raises(ValueError, match="recursive=True"):
+        fs.rm([f"{root}/a.txt", f"{root}/b_dir"])
+    assert fs.find(root) == before
+
+
 def test_rm_recursive_maxdepth_keeps_deeper_files(tmpdir):
     fs = LocalFileSystem()
     src = make_path_posix(str(tmpdir / "src"))
