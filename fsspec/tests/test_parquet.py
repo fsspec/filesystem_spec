@@ -271,6 +271,40 @@ def test_nested_arrow_nodict(tmpdir):
 
 @pytest.mark.filterwarnings("ignore:.*Not enough data.*")
 @PYARROW_MARK
+@pytest.mark.parametrize("footer_sample_size", [8, 4096, 65_536, 1_000_000])
+def test_pyarrow_fetches_each_footer_byte_once(
+    tmp_path, monkeypatch, footer_sample_size
+):
+    pa = pytest.importorskip("pyarrow")
+    path = str(tmp_path / "shard.parquet")
+    table = pa.table({"data": [b"x" * 100_000], "other": [b"y" * 20_000]})
+    pq.write_table(table, path, compression="NONE", write_statistics=False)
+    fs, path = url_to_fs(path)
+    reads = []
+    cat_ranges = fs.cat_ranges
+
+    def record_ranges(paths, starts, ends, **kwargs):
+        reads.extend(zip(starts, ends))
+        return cat_ranges(paths, starts, ends, **kwargs)
+
+    monkeypatch.setattr(fs, "cat_ranges", record_ranges)
+    with open_parquet_file(
+        path,
+        fs=fs,
+        columns=["data"],
+        engine="pyarrow",
+        footer_sample_size=footer_sample_size,
+        cache_options={"strict": True},
+    ) as f:
+        assert pq.read_table(f, columns=["data"]).equals(table.select(["data"]))
+
+    reads.sort()
+    assert reads
+    assert all(left[1] <= right[0] for left, right in zip(reads, reads[1:]))
+
+
+@pytest.mark.filterwarnings("ignore:.*Not enough data.*")
+@PYARROW_MARK
 def test_multiple_resample_footer_of_later_file(tmpdir):
     # Only the second file has a footer larger than the sample, so it must be
     # re-sampled without disturbing the first one
