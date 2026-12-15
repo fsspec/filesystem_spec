@@ -210,6 +210,36 @@ def test_openfiles_close_failure_still_closes_other_files(
 
 
 @pytest.mark.parametrize("protocol", ["filecache", "simplecache"])
+def test_cached_openfiles_failed_write_entry_discards_previous_files(
+    tmp_path, m, protocol
+):
+    m.pipe("/first", b"original")
+    files = fsspec.open_files(
+        [f"{protocol}::memory:///{name}" for name in ["first", "second"]],
+        mode="wb",
+        cache_storage=str(tmp_path),
+    )
+    first = tmp_path / files.fs._mapper(files[0].path)
+    second = tmp_path / files.fs._mapper(files[1].path)
+    second.mkdir()
+
+    with pytest.raises(OSError):
+        with files:
+            pytest.fail("opening a directory for writing should fail")
+
+    assert not first.exists()
+    assert m.cat("/first") == b"original"
+    assert not m.exists("/second")
+
+    second.rmdir()
+    with files as writers:
+        writers[0].write(b"updated")
+        writers[1].write(b"created")
+    assert m.cat("/first") == b"updated"
+    assert m.cat("/second") == b"created"
+
+
+@pytest.mark.parametrize("protocol", ["filecache", "simplecache"])
 def test_cached_openfiles_close_failure_still_closes_other_readers(
     tmp_path, m, monkeypatch, protocol
 ):
