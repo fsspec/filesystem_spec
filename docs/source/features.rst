@@ -139,8 +139,9 @@ file target locations untouched.
 Nested ``with fs.transaction`` blocks on the same filesystem share the same staged
 writes. The outermost block commits once after all blocks exit successfully. If an
 exception escapes an inner block, all staged writes are discarded when the outer
-block exits, even if the outer block catches that exception. A nested block does
-not provide a separate savepoint.
+block exits. If the outer block catches that exception and would otherwise exit
+normally, the transaction raises ``RuntimeError`` after discarding the writes.
+All nested blocks share the same rollback boundary.
 
 Use either transaction contexts or the manual ``start_transaction()`` and
 ``end_transaction()`` methods for an active transaction.

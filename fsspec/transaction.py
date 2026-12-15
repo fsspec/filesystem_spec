@@ -43,6 +43,10 @@ class Transaction:
             self.fs._intrans = False
             self.fs._transaction = None
             self.fs = None
+        if self._rollback_only and exc_type is None:
+            raise RuntimeError(
+                "Transaction rolled back because a nested transaction failed"
+            )
 
     def start(self):
         """Start a transaction on this FileSystem"""

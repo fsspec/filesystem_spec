@@ -62,7 +62,8 @@ def test_nested_exception_discards_all_writes(
                 write(fs, after, b"after")
 
     if catch_inner_error:
-        stage_writes()
+        with pytest.raises(RuntimeError, match="rolled back.*nested transaction"):
+            stage_writes()
     else:
         with pytest.raises(ValueError, match="nested write failed"):
             stage_writes()
