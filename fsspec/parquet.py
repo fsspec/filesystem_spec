@@ -274,7 +274,7 @@ def _get_parquet_byte_ranges(
             data_ends += path_data_ends
 
         # Merge adjacent offset ranges
-        data_paths, data_starts, data_ends = merge_offset_ranges(
+        merged_ranges = merge_offset_ranges(
             data_paths,
             data_starts,
             data_ends,
@@ -283,8 +283,16 @@ def _get_parquet_byte_ranges(
             sort=True,
         )
 
-        # Transfer the data byte-ranges into local memory
-        _transfer_ranges(fs, result, data_paths, data_starts, data_ends)
+        # Keep any gaps covered by merging, but reuse bytes in the footer samples.
+        footer_offsets = dict(zip(paths, footer_starts))
+        missing_ranges = [
+            (path, start, min(end, footer_offsets[path]))
+            for path, start, end in zip(*merged_ranges)
+            if start < footer_offsets[path]
+        ]
+        if missing_ranges:
+            fetch_paths, starts, ends = zip(*missing_ranges)
+            _transfer_ranges(fs, result, list(fetch_paths), list(starts), list(ends))
 
     # Add b"PAR1" to headers
     _add_header_magic(result)
