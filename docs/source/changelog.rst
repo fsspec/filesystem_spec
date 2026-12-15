@@ -97,6 +97,8 @@ Fixes
 
 - Point contributor setup instructions to the current CI environment files (#626).
 
+- Disable Git credential persistence in the release build, matching the CI checkouts.
+
 - Drop the ``autoopen`` and ``pos`` parameters from the ``OpenFile`` docstring;
   ``OpenFile`` does not take them since #1029.
 
