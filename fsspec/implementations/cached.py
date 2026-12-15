@@ -62,45 +62,51 @@ def _enforce_storage_mode(path, mode):
         return
     # a mode that lets the group or everyone write asks for a shared cache,
     # which another user may own; any other mode asks for a private cache
-    group_shared = mode & stat.S_IWGRP
-    world_shared = mode & stat.S_IWOTH
+    shared = mode & (stat.S_IWGRP | stat.S_IWOTH)
     check_path = os.fspath(path).rstrip(os.sep) or os.sep
     flags = os.O_RDONLY | os.O_DIRECTORY
     link_stat = os.lstat(check_path)
     if stat.S_ISLNK(link_stat.st_mode):
-        # for a private cache, a link the user made (e.g. to a local SSD) is
-        # fine, one planted by another user is not; the target is checked
-        # through the fd below
-        private = not (group_shared or world_shared)
-        if private and link_stat.st_uid != os.geteuid():
-            raise PermissionError(
-                f"Cache storage symlink {path!r} is owned by uid "
-                f"{link_stat.st_uid}, expected {os.geteuid()}"
-            )
+        foreign_link = link_stat.st_uid != os.geteuid()
     else:
+        foreign_link = False
         flags |= os.O_NOFOLLOW
     dir_fd = os.open(check_path, flags)
     try:
         dir_stat = os.fstat(dir_fd)
         actual_mode = stat.S_IMODE(dir_stat.st_mode)
-        if dir_stat.st_uid == os.geteuid():
+        own_dir = dir_stat.st_uid == os.geteuid()
+        # a link the user made (e.g. to a local SSD) is fine; one planted by
+        # another user may only lead to another user's shared cache, never to
+        # one of the user's own directories
+        if foreign_link and (own_dir or not shared):
+            raise PermissionError(
+                f"Cache storage symlink {path!r} is owned by uid "
+                f"{link_stat.st_uid}, expected {os.geteuid()}"
+            )
+        if own_dir:
             extra_bits = (actual_mode & 0o777) & ~mode
             if extra_bits:
                 os.fchmod(dir_fd, actual_mode & ~extra_bits)
-        elif world_shared or (
-            group_shared and dir_stat.st_gid in {os.getegid(), *os.getgroups()}
-        ):
-            # another user's shared cache; only the owner can chmod it, so it
-            # must already have the requested permissions
-            if actual_mode & 0o777 != mode & 0o777:
-                raise PermissionError(
-                    f"Shared cache storage directory {path!r} has mode "
-                    f"{oct(actual_mode)}, expected {oct(mode)}"
-                )
-        else:
+            return
+        in_group = dir_stat.st_gid in {os.getegid(), *os.getgroups()}
+        if not (mode & stat.S_IWOTH or (mode & stat.S_IWGRP and in_group)):
             raise PermissionError(
                 f"Cache storage directory {path!r} is owned by uid "
                 f"{dir_stat.st_uid}, expected {os.geteuid()}"
+            )
+        # another user's shared cache; only the owner can chmod it, so it must
+        # not be wider than requested and must already let us use it
+        if (actual_mode & 0o777) & ~mode:
+            raise PermissionError(
+                f"Shared cache storage directory {path!r} has mode "
+                f"{oct(actual_mode)}, wider than cache_storage_mode {oct(mode)}"
+            )
+        needed = 0o070 if in_group else 0o007
+        if actual_mode & needed != needed:
+            raise PermissionError(
+                f"Shared cache storage directory {path!r} has mode "
+                f"{oct(actual_mode)}, which the current user can't read and write"
             )
     finally:
         os.close(dir_fd)
@@ -258,10 +264,11 @@ class CachingFileSystem(ChainedFileSystem):
             it), and any permissions wider than ``cache_storage_mode`` are
             tightened. A mode that lets others write asks for a shared cache,
             so a directory owned by another user is also accepted (through a
-            symlink owned by anyone) if its permissions equal
-            ``cache_storage_mode``. With group write (such as ``0o770``) its
-            group must also be one of the current user's groups. With write
-            for everyone (such as ``0o777``) any group is accepted.
+            symlink owned by anyone) if its permissions are not wider than
+            ``cache_storage_mode`` and let the current user read and write
+            it. With group write (such as ``0o770``) its group must also be
+            one of the current user's groups. With write for everyone (such
+            as ``0o777``) any group is accepted.
         cache_metadata_name: str (optional)
             Name of the file holding the cache metadata inside each cache
             storage directory, "cache" by default. With ``same_names=True``
