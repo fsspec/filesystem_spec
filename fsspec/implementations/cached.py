@@ -60,13 +60,19 @@ def _validate_storage_mode(mode):
 def _enforce_storage_mode(path, mode):
     if not hasattr(os, "geteuid"):
         return
+    # a mode that lets the group or everyone write asks for a shared cache,
+    # which another user may own; any other mode asks for a private cache
+    group_shared = mode & stat.S_IWGRP
+    world_shared = mode & stat.S_IWOTH
     check_path = os.fspath(path).rstrip(os.sep) or os.sep
     flags = os.O_RDONLY | os.O_DIRECTORY
     link_stat = os.lstat(check_path)
     if stat.S_ISLNK(link_stat.st_mode):
-        # a link the user made (e.g. to a local SSD) is fine, one planted by
-        # another user is not; the target is checked through the fd below
-        if link_stat.st_uid != os.geteuid():
+        # for a private cache, a link the user made (e.g. to a local SSD) is
+        # fine, one planted by another user is not; the target is checked
+        # through the fd below
+        private = not (group_shared or world_shared)
+        if private and link_stat.st_uid != os.geteuid():
             raise PermissionError(
                 f"Cache storage symlink {path!r} is owned by uid "
                 f"{link_stat.st_uid}, expected {os.geteuid()}"
@@ -77,17 +83,19 @@ def _enforce_storage_mode(path, mode):
     try:
         dir_stat = os.fstat(dir_fd)
         actual_mode = stat.S_IMODE(dir_stat.st_mode)
-        extra_bits = (actual_mode & 0o777) & ~mode
         if dir_stat.st_uid == os.geteuid():
+            extra_bits = (actual_mode & 0o777) & ~mode
             if extra_bits:
                 os.fchmod(dir_fd, actual_mode & ~extra_bits)
-        elif mode & 0o077 and dir_stat.st_gid in {os.getegid(), *os.getgroups()}:
-            # a shared cache owned by another member of one of our groups;
-            # only the owner can chmod it, so check instead of tightening
-            if extra_bits:
+        elif world_shared or (
+            group_shared and dir_stat.st_gid in {os.getegid(), *os.getgroups()}
+        ):
+            # another user's shared cache; only the owner can chmod it, so it
+            # must already have the requested permissions
+            if actual_mode & 0o777 != mode & 0o777:
                 raise PermissionError(
-                    f"Cache storage directory {path!r} has mode "
-                    f"{oct(actual_mode)}, wider than cache_storage_mode {oct(mode)}"
+                    f"Shared cache storage directory {path!r} has mode "
+                    f"{oct(actual_mode)}, expected {oct(mode)}"
                 )
         else:
             raise PermissionError(
@@ -245,14 +253,15 @@ class CachingFileSystem(ChainedFileSystem):
             directory, and so the cached data files within it, readable by the
             owner only. A string such as ``"0o700"`` is also accepted, for
             config files and environment variables. The mode must grant the
-            owner read, write and execute. On POSIX, if the mode is owner-only
-            (such as ``0o700``), an existing directory must be owned by the
-            current user (as must a symlink pointing to it), and any
-            permissions wider than ``cache_storage_mode`` are tightened. If
-            the mode grants group or other access (such as ``0o770``), a
-            directory owned by another user can be shared when its group is
-            one of the current user's groups and its permissions are not
-            wider than ``cache_storage_mode``.
+            owner read, write and execute. On POSIX, an existing directory
+            must be owned by the current user (as must a symlink pointing to
+            it), and any permissions wider than ``cache_storage_mode`` are
+            tightened. A mode that lets others write asks for a shared cache,
+            so a directory owned by another user is also accepted (through a
+            symlink owned by anyone) if its permissions equal
+            ``cache_storage_mode``. With group write (such as ``0o770``) its
+            group must also be one of the current user's groups. With write
+            for everyone (such as ``0o777``) any group is accepted.
         cache_metadata_name: str (optional)
             Name of the file holding the cache metadata inside each cache
             storage directory, "cache" by default. With ``same_names=True``

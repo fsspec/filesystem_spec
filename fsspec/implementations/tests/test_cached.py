@@ -361,12 +361,16 @@ def test_cache_storage_mode_own_symlink(tmp_path, trailing_slash):
 
 
 @pytest.mark.skipif(win, reason="POSIX file permissions")
-def test_cache_storage_mode_rejects_foreign_symlink(tmp_path, monkeypatch):
+@pytest.mark.parametrize("trailing_slash", [False, True])
+def test_cache_storage_mode_rejects_foreign_symlink(
+    tmp_path, monkeypatch, trailing_slash
+):
     target = tmp_path / "target"
     target.mkdir()
     os.chmod(target, 0o755)
     link = tmp_path / "link"
     link.symlink_to(target)
+    cache_path = f"{link}{os.sep}" if trailing_slash else str(link)
     foreign_uid = os.lstat(link).st_uid + 1
     monkeypatch.setattr(os, "geteuid", lambda: foreign_uid)
 
@@ -374,7 +378,7 @@ def test_cache_storage_mode_rejects_foreign_symlink(tmp_path, monkeypatch):
         fsspec.filesystem(
             "filecache",
             target_protocol="file",
-            cache_storage=str(link),
+            cache_storage=cache_path,
             cache_storage_mode=0o700,
             skip_instance_cache=True,
         )
@@ -400,48 +404,65 @@ def test_cache_storage_mode_rejects_foreign_owner(tmp_path, monkeypatch):
     assert stat.S_IMODE(os.stat(cache).st_mode) & 0o777 == 0o755
 
 
+def _act_as_other_user(monkeypatch, dir_stat, in_group):
+    # another uid, whose only link to the directory's group is getgroups()
+    monkeypatch.setattr(os, "geteuid", lambda: dir_stat.st_uid + 1)
+    monkeypatch.setattr(os, "getegid", lambda: dir_stat.st_gid + 1)
+    monkeypatch.setattr(os, "getgroups", lambda: [dir_stat.st_gid] if in_group else [])
+
+
 @pytest.mark.skipif(win, reason="POSIX file permissions")
-@pytest.mark.parametrize("dir_mode, accepted", [(0o750, True), (0o777, False)])
-def test_cache_storage_mode_group_shared_dir(tmp_path, monkeypatch, dir_mode, accepted):
-    # a directory owned by another user in one of our groups
+@pytest.mark.parametrize(
+    "mode, dir_mode, in_group, error",
+    [
+        (0o770, 0o770, True, None),  # group-shared cache
+        (0o770, 0o777, True, "expected"),  # wider than requested
+        (0o770, 0o750, True, "expected"),  # group can't write
+        (0o770, 0o770, False, "owned by uid"),  # not one of our groups
+        (0o750, 0o750, True, "owned by uid"),  # no group write: private
+        (0o755, 0o755, True, "owned by uid"),
+        (0o705, 0o705, True, "owned by uid"),
+        (0o777, 0o777, False, None),  # world-shared, any group
+    ],
+)
+def test_cache_storage_mode_other_users_dir(
+    tmp_path, monkeypatch, mode, dir_mode, in_group, error
+):
     cache = tmp_path / "cache"
     cache.mkdir()
     os.chmod(cache, dir_mode)
-    foreign_uid = os.stat(cache).st_uid + 1
-    monkeypatch.setattr(os, "geteuid", lambda: foreign_uid)
+    _act_as_other_user(monkeypatch, os.stat(cache), in_group)
     kwargs = {
         "target_protocol": "file",
         "cache_storage": str(cache),
-        "cache_storage_mode": 0o770,
+        "cache_storage_mode": mode,
         "skip_instance_cache": True,
     }
 
-    if accepted:
+    if error is None:
         fsspec.filesystem("filecache", **kwargs)
     else:
-        with pytest.raises(PermissionError, match="wider than"):
+        with pytest.raises(PermissionError, match=error):
             fsspec.filesystem("filecache", **kwargs)
     assert stat.S_IMODE(os.stat(cache).st_mode) & 0o777 == dir_mode
 
 
 @pytest.mark.skipif(win, reason="POSIX file permissions")
-def test_cache_storage_mode_shared_dir_outside_our_groups(tmp_path, monkeypatch):
-    cache = tmp_path / "cache"
-    cache.mkdir()
-    os.chmod(cache, 0o770)
-    dir_stat = os.stat(cache)
-    monkeypatch.setattr(os, "geteuid", lambda: dir_stat.st_uid + 1)
-    monkeypatch.setattr(os, "getegid", lambda: dir_stat.st_gid + 1)
-    monkeypatch.setattr(os, "getgroups", list)
+def test_cache_storage_mode_shared_dir_through_others_symlink(tmp_path, monkeypatch):
+    target = tmp_path / "target"
+    target.mkdir()
+    os.chmod(target, 0o770)
+    link = tmp_path / "link"
+    link.symlink_to(target)
+    _act_as_other_user(monkeypatch, os.stat(target), in_group=True)
 
-    with pytest.raises(PermissionError, match="owned by uid"):
-        fsspec.filesystem(
-            "filecache",
-            target_protocol="file",
-            cache_storage=str(cache),
-            cache_storage_mode=0o770,
-            skip_instance_cache=True,
-        )
+    fsspec.filesystem(
+        "filecache",
+        target_protocol="file",
+        cache_storage=str(link),
+        cache_storage_mode=0o770,
+        skip_instance_cache=True,
+    )
 
 
 @pytest.mark.skipif(win, reason="POSIX file permissions")
