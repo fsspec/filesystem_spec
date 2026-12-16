@@ -188,6 +188,12 @@ class CacheMetadata:
                 cached_files = self._load(fn)
                 for k, c in cached_files.items():
                     if k in cache:
+                        if c.get("uid") != cache[k].get("uid"):
+                            # Different versions of the file, e.g. after
+                            # check_files saw a change: the blocks on disk
+                            # belong to the old version, so keep ours.
+                            cached_files[k] = cache[k]
+                            continue
                         if c["blocks"] is True or cache[k]["blocks"] is True:
                             c["blocks"] = True
                         else:
