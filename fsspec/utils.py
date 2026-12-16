@@ -979,13 +979,15 @@ def _translate(pat, STAR, QUESTION_MARK):
                     add("(?!)")
                 elif stuff == "!":
                     # Negated empty range: match any character.
-                    add(".")
+                    add(QUESTION_MARK)
                 else:
                     if stuff[0] == "!":
                         stuff = "^" + stuff[1:]
                     elif stuff[0] in ("^", "["):
                         stuff = "\\" + stuff
-                    add(f"[{stuff}]")
+                    # A range can include the separator, but a class must stay
+                    # within one path component, just like a question mark.
+                    add(f"(?={QUESTION_MARK})[{stuff}]")
         else:
             add(re.escape(c))
     assert i == n

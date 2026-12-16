@@ -26,6 +26,9 @@ Enhancements
 
 Fixes
 
+- Keep glob character classes within path components, preventing recursive
+  patterns from selecting files across directory separators.
+
 - Honor encoding, error handling and newline options in cached batch text reads,
   closing earlier readers if opening the batch fails.
 
