@@ -13,6 +13,8 @@ from itertools import groupby
 from operator import itemgetter
 from typing import TYPE_CHECKING, Any, ClassVar, Generic, NamedTuple, TypeVar
 
+from fsspec.utils import open_nofollow
+
 if TYPE_CHECKING:
     import mmap
 
@@ -153,12 +155,12 @@ class MMapCache(BaseCache):
             if self.location is None:
                 fd = tempfile.TemporaryFile()
             else:
-                fd = open(self.location, "wb+")
+                fd = open_nofollow(self.location, "wb+")
             fd.seek(self.size - 1)
             fd.write(b"1")
             fd.flush()
         else:
-            fd = open(self.location, "r+b")
+            fd = open_nofollow(self.location, "r+b")
 
         return mmap.mmap(fd.fileno(), self.size)
 

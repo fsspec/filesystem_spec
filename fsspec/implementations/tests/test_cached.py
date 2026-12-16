@@ -652,6 +652,56 @@ def test_pop_blockcache_then_partial_refill(tmp_path, m):
         assert f.read() == data
 
 
+@pytest.mark.skipif(
+    not hasattr(os, "O_NOFOLLOW"), reason="no O_NOFOLLOW to refuse the link with"
+)
+def test_blockcache_refuses_symlinked_sparse_file(tmp_path, m):
+    class BufferedMemoryFile(AbstractBufferedFile):
+        def _fetch_range(self, start, end):
+            return self.fs.cat_file(self.path, start=start, end=end)
+
+    class BufferedMemoryFileSystem(MemoryFileSystem):
+        def _open(self, path, mode="rb", block_size=None, **kwargs):
+            return BufferedMemoryFile(
+                self, path, mode=mode, block_size=block_size, **kwargs
+            )
+
+    m.pipe_file("/data", b"abcdefgh")
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    other = tmp_path / "other"
+    other.write_bytes(b"keep me" * 8)
+
+    fs = CachingFileSystem(fs=BufferedMemoryFileSystem(), cache_storage=str(cache))
+    # the sparse file is named from the remote path, so the name is known in advance
+    os.symlink(other, cache / fs._mapper("/data"))
+
+    with pytest.raises(OSError, match="symbolic link"):
+        fs.open("/data", block_size=2)
+
+    assert other.read_bytes() == b"keep me" * 8
+
+
+@pytest.mark.skipif(
+    not hasattr(os, "O_NOFOLLOW"), reason="no O_NOFOLLOW to refuse the link with"
+)
+@pytest.mark.parametrize("protocol", ["filecache", "simplecache"])
+def test_cached_write_refuses_symlinked_cache_file(protocol, tmp_path, m):
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    other = tmp_path / "other"
+    other.write_bytes(b"keep me")
+
+    fs = fsspec.filesystem(protocol, target_protocol="memory", cache_storage=str(cache))
+    os.symlink(other, cache / fs._mapper("/data"))
+
+    with pytest.raises(OSError, match="symbolic link"):
+        fs.open("/data", "wb")
+
+    assert other.read_bytes() == b"keep me"
+    assert not m.exists("/data")
+
+
 def test_blocksize(ftp_writable):
     host, port, user, pw = ftp_writable
     fs = FTPFileSystem(host, port, user, pw)

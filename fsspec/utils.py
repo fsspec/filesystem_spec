@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import contextlib
 import ctypes
+import errno
 import logging
 import math
 import os
@@ -895,6 +896,30 @@ def file_size(filelike: IO[bytes]) -> int:
         return filelike.seek(0, 2)
     finally:
         filelike.seek(pos)
+
+
+_O_NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
+
+
+def _nofollow_opener(path: str, flags: int) -> int:
+    return os.open(path, flags | _O_NOFOLLOW, 0o666)
+
+
+def open_nofollow(path: str, mode: str) -> IO[Any]:
+    """``open`` that refuses a symbolic link at ``path``.
+
+    ``O_NOFOLLOW`` rejects the link in the same call that opens the file, so
+    there is no window between deciding the name is safe and writing to it.
+    Windows has no such flag, but it also needs a privilege to create a
+    symbolic link in the first place.
+    """
+    try:
+        return open(path, mode, opener=_nofollow_opener)
+    except OSError as exc:
+        # ELOOP on Linux, EMLINK on the BSDs
+        if exc.errno in (errno.ELOOP, errno.EMLINK) and os.path.islink(path):
+            raise OSError(exc.errno, f"{path} is a symbolic link", path) from exc
+        raise
 
 
 @contextlib.contextmanager

@@ -26,6 +26,9 @@ Enhancements
 
 Fixes
 
+- Refuse a symbolic link found at a cache file's name instead of writing through
+  it, in the block cache's sparse file and in whole-file cache writes.
+
 - Honor encoding, error handling and newline options in cached batch text reads,
   closing earlier readers if opening the batch fails.
 

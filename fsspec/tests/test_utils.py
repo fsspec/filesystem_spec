@@ -22,6 +22,7 @@ from fsspec.utils import (
     infer_storage_options,
     merge_offset_ranges,
     mirror_from,
+    open_nofollow,
     other_paths,
     parse_content_range_header,
     range_response_window,
@@ -31,6 +32,29 @@ from fsspec.utils import (
 )
 
 WIN = sys.platform.startswith("win")
+
+
+def test_open_nofollow_opens_a_regular_file(tmp_path):
+    path = tmp_path / "afile"
+    with open_nofollow(str(path), "wb") as f:
+        f.write(b"data")
+
+    assert path.read_bytes() == b"data"
+
+
+@pytest.mark.skipif(
+    not hasattr(os, "O_NOFOLLOW"), reason="no O_NOFOLLOW to refuse the link with"
+)
+def test_open_nofollow_refuses_a_symlink(tmp_path):
+    target = tmp_path / "target"
+    target.write_bytes(b"keep me")
+    link = tmp_path / "link"
+    os.symlink(target, link)
+
+    with pytest.raises(OSError, match="symbolic link"):
+        open_nofollow(str(link), "wb")
+
+    assert target.read_bytes() == b"keep me"
 
 
 @pytest.mark.parametrize(
