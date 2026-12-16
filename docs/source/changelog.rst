@@ -26,6 +26,9 @@ Enhancements
 
 Fixes
 
+- Honor inherited storage options and option collisions for local paths and
+  HTTP/HTTPS URLs.
+
 - Honor encoding, error handling and newline options in cached batch text reads,
   closing earlier readers if opening the batch fails.
 
