@@ -554,6 +554,7 @@ class CachingFileSystem(ChainedFileSystem):
             "get_mapper",
             "open_many",
             "commit_many",
+            "discard_many",
             "hash_name",
             "__hash__",
             "__eq__",
@@ -658,6 +659,8 @@ class WholeFileCacheFileSystem(CachingFileSystem):
         paths = [of.path for of in open_files]
         self._mkcache()
         if "r" not in open_files.mode:
+            # commit_many owns the upload, even if a caller closes a handle early.
+            kwargs["autocommit"] = False
             return [
                 LocalTempFile(
                     self.fs,
@@ -725,14 +728,23 @@ class WholeFileCacheFileSystem(CachingFileSystem):
         return files
 
     def commit_many(self, open_files):
+        # Flush all buffered writes before the backend reads the local files.
+        with ExitStack() as stack:
+            for f in open_files:
+                stack.callback(f.close)
         self.fs.put([f.fn for f in open_files], [f.path for f in open_files])
-        [f.close() for f in open_files]
         for f in open_files:
-            # in case autocommit is off, and so close did not already delete
             try:
                 os.remove(f.name)
             except FileNotFoundError:
                 pass
+        self._cache_size = None
+
+    def discard_many(self, open_files):
+        # Do not publish staged files when an open_files write context fails.
+        with ExitStack() as stack:
+            for f in open_files:
+                stack.callback(f.discard)
         self._cache_size = None
 
     def _make_local_details(self, path, uid=None):
@@ -1258,10 +1270,13 @@ class LocalTempFile:
             self.commit()
 
     def discard(self):
-        self.fh.close()
-        # Repeated writes in one transaction can share a cache filename.
-        with suppress(FileNotFoundError):
-            os.remove(self.fn)
+        try:
+            self.fh.close()
+        finally:
+            self.closed = True
+            # Repeated writes in one transaction can share a cache filename.
+            with suppress(FileNotFoundError):
+                os.remove(self.fn)
 
     def commit(self):
         # calling put() with list arguments avoids path expansion and additional operations
