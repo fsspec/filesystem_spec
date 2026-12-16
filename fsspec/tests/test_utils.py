@@ -1,3 +1,4 @@
+import glob
 import io
 import os
 import random
@@ -538,10 +539,56 @@ def test_range_response_window(status, header, start, end, expected):
         ("[[]", "[", True),
         ("[a&&b]", "&", True),
         (r"[a\b]", "\\", True),
+        ("[!a]", "/", False),
+        ("[!0-9]", "/", False),
+        ("[!z-a]", "/", False),
+        ("[.-0]", "/", False),
+        ("[!a]", "a", False),
+        ("[!a]", "b", True),
+        ("[!a]", "\\", True),
+        ("[!z-a]", "a", True),
+        ("[.-0]", ".", True),
+        ("[.-0]", "0", True),
+        ("[]", "[]", True),
+        ("[!]", "[!]", True),
     ],
 )
 def test_glob_character_classes(pattern, text, expected):
     assert bool(re.fullmatch(glob_translate(pattern), text)) is expected
+
+
+@pytest.mark.parametrize("detail", [False, True])
+def test_glob_character_classes_do_not_cross_path_components(tmp_path, detail):
+    fs = fsspec.filesystem("memory", global_store=False, skip_instance_cache=True)
+    paths = [
+        "/foo/bar/baz",
+        "/foo/barYbaz",
+        "/foo/sub/barZbaz",
+        "/foo/barxbaz",
+    ]
+    for path in paths:
+        fs.pipe_file(path, b"x")
+        local_path = tmp_path / path.lstrip("/")
+        local_path.parent.mkdir(parents=True, exist_ok=True)
+        local_path.write_bytes(b"x")
+
+    expected = ["/foo/barYbaz", "/foo/sub/barZbaz"]
+    local_pattern = str(tmp_path / "foo" / "**" / "bar[!x]baz")
+    local_matches = glob.glob(local_pattern, recursive=True, include_hidden=True)
+    assert (
+        sorted(
+            "/" + Path(path).relative_to(tmp_path).as_posix() for path in local_matches
+        )
+        == expected
+    )
+
+    matches = fs.glob("/foo/**/bar[!x]baz", detail=detail)
+    assert sorted(matches) == expected
+    if detail:
+        assert all(
+            info["name"] == path and info["type"] == "file"
+            for path, info in matches.items()
+        )
 
 
 @pytest.mark.parametrize(
