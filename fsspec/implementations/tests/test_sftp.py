@@ -382,6 +382,78 @@ def test_makedirs_with_url(fake_client, tmp_path, protocol):
         fs.makedirs(url)
 
 
+@pytest.mark.parametrize("exist_ok", [False, True])
+@pytest.mark.parametrize(
+    "kind",
+    [
+        "file",
+        pytest.param(
+            "fifo",
+            marks=pytest.mark.skipif(
+                not hasattr(os, "mkfifo"), reason="os.mkfifo not available"
+            ),
+        ),
+    ],
+)
+def test_makedirs_existing_path(fake_client, tmp_path, exist_ok, kind):
+    calls = []
+
+    class LocalSFTP:
+        def stat(self, path):
+            return (tmp_path / path.lstrip("/")).stat()
+
+        def mkdir(self, path, mode=0o777):
+            calls.append(path)
+            (tmp_path / path.lstrip("/")).mkdir(mode=mode)
+
+    target = tmp_path / "apath"
+    if kind == "file":
+        target.write_bytes(b"payload")
+    else:
+        os.mkfifo(target)
+    fs = fsspec.filesystem("sftp", host="host", skip_instance_cache=True)
+    fs.ftp = LocalSFTP()
+
+    with pytest.raises(FileExistsError):
+        fs.makedirs("/apath", exist_ok=exist_ok)
+
+    assert calls == []
+    if kind == "file":
+        assert target.read_bytes() == b"payload"
+    else:
+        assert target.is_fifo()
+
+
+def test_makedirs_link_to_directory(fake_client, tmp_path):
+    calls = []
+    stats = []
+
+    class LocalSFTP:
+        def stat(self, path):
+            stats.append(path)
+            return (tmp_path / path.lstrip("/")).stat()
+
+        def mkdir(self, path, mode=0o777):
+            calls.append(path)
+            (tmp_path / path.lstrip("/")).mkdir(mode=mode)
+
+    (tmp_path / "adir").mkdir()
+    try:
+        os.symlink(tmp_path / "adir", tmp_path / "alink")
+    except OSError:
+        pytest.skip("symlinks not available")
+    fs = fsspec.filesystem("sftp", host="host", skip_instance_cache=True)
+    fs.ftp = LocalSFTP()
+
+    fs.makedirs("/alink", exist_ok=True)
+
+    assert calls == []
+    # one lookup of the target before the loop, which stats "//alink"
+    assert stats.count("/alink") == 1
+    with pytest.raises(FileExistsError):
+        fs.makedirs("/alink")
+
+
 @pytest.mark.parametrize("protocol", ["sftp", "ssh"])
 def test_put_file_with_url(fake_client, tmp_path, protocol):
     class LocalSFTP:

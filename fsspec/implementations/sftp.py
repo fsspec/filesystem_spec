@@ -282,8 +282,15 @@ class SFTPFileSystem(AbstractFileSystem):
 
     def makedirs(self, path, exist_ok=False, mode=511):
         path = self._strip_protocol(path)
-        if self.exists(path) and not exist_ok:
-            raise FileExistsError(f"File exists: {path}")
+        try:
+            kind = self.info(path)["type"]
+        except FileNotFoundError:
+            kind = None
+        if kind is not None:
+            if not exist_ok:
+                raise FileExistsError(f"File exists: {path}")
+            if kind != "directory":
+                raise FileExistsError(f"File exists and is not a directory: {path}")
 
         parts = path.split("/")
         new_path = "/" if path[:1] == "/" else ""
