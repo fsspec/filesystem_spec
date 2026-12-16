@@ -1237,6 +1237,7 @@ class ReferenceFileSystem(AsyncFileSystem):
         return self.isdir(path) or self.isfile(path)
 
     def isdir(self, path):  # overwrite auto-sync version
+        path = self._strip_protocol(path)
         if self.dircache:
             return path in self.dircache
         elif isinstance(self.references, LazyReferenceMapper):
@@ -1247,7 +1248,7 @@ class ReferenceFileSystem(AsyncFileSystem):
             return any(_.startswith(f"{path}/") for _ in self.references)
 
     def isfile(self, path):  # overwrite auto-sync version
-        return path in self.references
+        return self._strip_protocol(path) in self.references
 
     async def _ls(self, path, detail=True, **kwargs):  # calls fast sync code
         return self.ls(path, detail, **kwargs)
@@ -1280,6 +1281,7 @@ class ReferenceFileSystem(AsyncFileSystem):
             return r
 
     def info(self, path, **kwargs):
+        path = self._strip_protocol(path)
         out = self.references.get(path)
         if out is not None:
             if isinstance(out, (str, bytes)):
@@ -1300,6 +1302,7 @@ class ReferenceFileSystem(AsyncFileSystem):
         return out0[0]
 
     async def _info(self, path, **kwargs):
+        path = self._strip_protocol(path)
         out = self.references.get(path)
         if isinstance(out, (list, tuple)) and len(out) == 1:
             # whole remote file: the size must come from the remote FS, which

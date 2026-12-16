@@ -149,6 +149,19 @@ def test_nested_dirs_ls():
     assert {e["name"] for e in fs.ls("B")} == {"B/C", "B/_"}
 
 
+def test_info_strips_protocol():
+    refs = {"a": "data", "b/c": "data"}
+    fs = fsspec.filesystem("reference", fo=refs)
+    assert fs.info("reference://a") == {"name": "a", "type": "file", "size": 4}
+    assert fs.info("reference://b/") == {"name": "b", "type": "directory", "size": 0}
+    assert fs.isfile("reference://a")
+    assert fs.isdir("reference://b")
+    assert fs.isdir("b/")
+    assert fs.exists("reference://b/c")
+    fs.ls("")  # same lookups once the listings are cached
+    assert fs.isdir("reference://b/")
+
+
 def test_info(server):
     refs = {
         "a": b"data",
