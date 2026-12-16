@@ -292,6 +292,102 @@ def test_infer_options():
         infer_storage_options("hdfs:///bucket/file.csv", {"protocol": "collide"})
 
 
+INFER_STORAGE_OPTIONS_CASES = [
+    ("./part.csv", "file", "./part.csv"),
+    ("/work/part.csv", "file", "/work/part.csv"),
+    (r"C:\work\part.csv", "file", r"C:\work\part.csv"),
+    (
+        "http://example.invalid/part.csv?download=1#section",
+        "http",
+        "http://example.invalid/part.csv?download=1#section",
+    ),
+    (
+        "https://example.invalid/part.csv?download=1#section",
+        "https",
+        "https://example.invalid/part.csv?download=1#section",
+    ),
+    ("file:///work/part.csv", "file", "/work/part.csv"),
+    ("hdfs:///work/part.csv", "hdfs", "/work/part.csv"),
+]
+INFER_STORAGE_OPTIONS_IDS = [
+    "relative",
+    "posix",
+    "windows",
+    "http",
+    "https",
+    "file-url",
+    "hdfs-url",
+]
+INFER_STORAGE_OPTIONS_CONTROLS = [
+    INFER_STORAGE_OPTIONS_CASES[index] for index in (0, 3, 5)
+]
+
+
+@pytest.mark.parametrize(
+    "urlpath,protocol,path",
+    INFER_STORAGE_OPTIONS_CASES,
+    ids=INFER_STORAGE_OPTIONS_IDS,
+)
+def test_infer_storage_options_inherits_options(urlpath, protocol, path):
+    inherited = {"block_size": 0, "compression": "gzip"}
+
+    assert infer_storage_options(urlpath, inherited) == {
+        "protocol": protocol,
+        "path": path,
+        "block_size": 0,
+        "compression": "gzip",
+    }
+    assert inherited == {"block_size": 0, "compression": "gzip"}
+
+
+@pytest.mark.parametrize(
+    "urlpath,protocol,path",
+    INFER_STORAGE_OPTIONS_CASES,
+    ids=INFER_STORAGE_OPTIONS_IDS,
+)
+@pytest.mark.parametrize("conflict", ["protocol", "path"])
+def test_infer_storage_options_rejects_inherited_collisions(
+    urlpath, protocol, path, conflict
+):
+    inherited = {conflict: "different"}
+
+    with pytest.raises(KeyError):
+        infer_storage_options(urlpath, inherited)
+
+    assert inherited == {conflict: "different"}
+
+
+@pytest.mark.parametrize(
+    "urlpath,protocol,path",
+    INFER_STORAGE_OPTIONS_CONTROLS,
+    ids=["relative", "http", "file-url"],
+)
+def test_infer_storage_options_accepts_equal_inherited_values(urlpath, protocol, path):
+    inherited = {"protocol": protocol, "path": path}
+
+    assert infer_storage_options(urlpath, inherited) == {
+        "protocol": protocol,
+        "path": path,
+    }
+    assert inherited == {"protocol": protocol, "path": path}
+
+
+@pytest.mark.parametrize(
+    "urlpath,protocol,path",
+    INFER_STORAGE_OPTIONS_CONTROLS,
+    ids=["relative", "http", "file-url"],
+)
+@pytest.mark.parametrize("inherited", [None, {}], ids=["none", "empty"])
+def test_infer_storage_options_without_inherited_options(
+    urlpath, protocol, path, inherited
+):
+    assert infer_storage_options(urlpath, inherited) == {
+        "protocol": protocol,
+        "path": path,
+    }
+    assert inherited is None or inherited == {}
+
+
 def test_infer_simple():
     out = infer_storage_options("//mnt/datasets/test.csv")
     assert out["protocol"] == "file"

@@ -77,7 +77,9 @@ def infer_storage_options(
     is_uri = re.match(r"^[a-zA-Z0-9+.-]+://", urlpath)
 
     if is_filesystem or is_uri is None:
-        return {"protocol": "file", "path": urlpath}
+        options = {"protocol": "file", "path": urlpath}
+        update_storage_options(options, inherit_storage_options)
+        return options
 
     parsed_path = urlsplit(urlpath)
     protocol = parsed_path.scheme or "file"
@@ -95,7 +97,9 @@ def infer_storage_options(
 
     if protocol in ["http", "https"]:
         # for HTTP, we don't want to parse, as requests will anyway
-        return {"protocol": protocol, "path": urlpath}
+        options = {"protocol": protocol, "path": urlpath}
+        update_storage_options(options, inherit_storage_options)
+        return options
 
     options: dict[str, Any] = {"protocol": protocol, "path": path}
 
