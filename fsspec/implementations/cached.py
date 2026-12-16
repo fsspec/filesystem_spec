@@ -6,6 +6,7 @@ import logging
 import os
 import secrets
 import tempfile
+import threading
 import time
 import weakref
 from collections.abc import Callable
@@ -32,6 +33,8 @@ if TYPE_CHECKING:
     from fsspec.implementations.cache_mapper import AbstractCacheMapper
 
 logger = logging.getLogger("fsspec.cached")
+_active_exclusive_temp_files = set()
+_active_exclusive_temp_files_lock = threading.Lock()
 
 
 @contextmanager
@@ -656,6 +659,12 @@ class WholeFileCacheFileSystem(CachingFileSystem):
 
     def open_many(self, open_files, **kwargs):
         paths = [of.path for of in open_files]
+        if "x" in open_files.mode:
+            seen = set()
+            for path in paths:
+                if path in seen:
+                    raise FileExistsError(path)
+                seen.add(path)
         self._mkcache()
         if "x" in open_files.mode:
             # Check every destination before creating any local staging files.
@@ -663,16 +672,24 @@ class WholeFileCacheFileSystem(CachingFileSystem):
                 if self.fs.exists(path):
                     raise FileExistsError(path)
         if "r" not in open_files.mode:
-            return [
-                LocalTempFile(
-                    self.fs,
-                    path,
-                    mode=open_files.mode,
-                    fn=os.path.join(self.storage[-1], self._mapper(path)),
-                    **kwargs,
+            files = []
+            try:
+                files.extend(
+                    LocalTempFile(
+                        self.fs,
+                        path,
+                        mode=open_files.mode,
+                        fn=os.path.join(self.storage[-1], self._mapper(path)),
+                        **kwargs,
+                    )
+                    for path in paths
                 )
-                for path in paths
-            ]
+            except BaseException:
+                with ExitStack() as stack:
+                    for f in files:
+                        stack.callback(f.discard)
+                raise
+            return files
 
         if self.compression:
             raise NotImplementedError
@@ -732,6 +749,8 @@ class WholeFileCacheFileSystem(CachingFileSystem):
     def commit_many(self, open_files):
         self.fs.put([f.fn for f in open_files], [f.path for f in open_files])
         [f.close() for f in open_files]
+        for f in open_files:
+            f._release_exclusive()
         for f in open_files:
             # in case autocommit is off, and so close did not already delete
             try:
@@ -1233,7 +1252,19 @@ class LocalTempFile:
 
     def __init__(self, fs, path, fn, mode="wb", autocommit=True, seek=0, **kwargs):
         self.fn = fn
-        self.fh = open(fn, mode)
+        self._exclusive_path = None
+        if "x" in mode:
+            exclusive_path = os.path.normcase(os.path.abspath(fn))
+            with _active_exclusive_temp_files_lock:
+                if exclusive_path in _active_exclusive_temp_files:
+                    raise FileExistsError(fn)
+                _active_exclusive_temp_files.add(exclusive_path)
+            self._exclusive_path = exclusive_path
+        try:
+            self.fh = open(fn, mode.replace("x", "w") if self._exclusive_path else mode)
+        except BaseException:
+            self._release_exclusive()
+            raise
         self.mode = mode
         if seek:
             self.fh.seek(seek)
@@ -1271,12 +1302,20 @@ class LocalTempFile:
         # Repeated writes in one transaction can share a cache filename.
         with suppress(FileNotFoundError):
             os.remove(self.fn)
+        self._release_exclusive()
 
     def commit(self):
         # calling put() with list arguments avoids path expansion and additional operations
         # like isdir()
         self.fs.put([self.fn], [self.path], **self.kwargs)
         # we do not delete the local copy, it's still in the cache.
+        self._release_exclusive()
+
+    def _release_exclusive(self):
+        if self._exclusive_path is not None:
+            with _active_exclusive_temp_files_lock:
+                _active_exclusive_temp_files.discard(self._exclusive_path)
+            self._exclusive_path = None
 
     @property
     def name(self):

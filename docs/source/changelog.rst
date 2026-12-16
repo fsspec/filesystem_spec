@@ -26,6 +26,9 @@ Enhancements
 
 Fixes
 
+- Reuse stale local cache files for exclusive opens after the backend file has
+  been removed, while preserving active-writer exclusivity.
+
 - Check for existing backend files before opening ``simplecache`` or
   ``filecache`` paths in exclusive creation mode (#2632).
 
