@@ -652,6 +652,36 @@ def test_pop_blockcache_then_partial_refill(tmp_path, m):
         assert f.read() == data
 
 
+@pytest.mark.parametrize("first_read", [2, -1])
+def test_blockcache_check_files_drops_blocks_of_changed_file(tmp_path, m, first_read):
+    # Blocks cached from an earlier version of a file must not be reused
+    # once check_files has seen that the file changed.
+    class BufferedMemoryFile(AbstractBufferedFile):
+        def _fetch_range(self, start, end):
+            return self.fs.cat_file(self.path, start=start, end=end)
+
+    class BufferedMemoryFileSystem(MemoryFileSystem):
+        def _open(self, path, mode="rb", block_size=None, **kwargs):
+            return BufferedMemoryFile(
+                self, path, mode=mode, block_size=block_size, **kwargs
+            )
+
+        def ukey(self, path):
+            return self.cat_file(path).hex()
+
+    m.pipe_file("/data", b"aaaaaaaa")
+    fs = CachingFileSystem(
+        fs=BufferedMemoryFileSystem(), cache_storage=str(tmp_path), check_files=True
+    )
+    with fs.open("/data", block_size=2) as f:
+        f.read(first_read)
+    m.pipe_file("/data", b"bbbbbbbb")
+    with fs.open("/data", block_size=2) as f:
+        assert f.read(2) == b"bb"
+    with fs.open("/data", block_size=2) as f:
+        assert f.read() == b"bbbbbbbb"
+
+
 def test_blocksize(ftp_writable):
     host, port, user, pw = ftp_writable
     fs = FTPFileSystem(host, port, user, pw)
