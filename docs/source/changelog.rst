@@ -32,7 +32,8 @@ Fixes
 - Reject writes through read-only memory file handles (#2193).
 - Raise an error when WebHDFS refuses a delete instead of reporting success.
 - Flush cached batch writes before uploading so ``open_files`` sends each
-  file once with its complete contents.
+  file once with its complete contents. Discard staged batch writes if the
+  context exits with an exception (#2633).
 - Keep failed whole-file cache refreshes eligible for retry instead of marking
   stale contents as current.
 

@@ -1457,6 +1457,27 @@ def test_cached_batch_write_upload_failure(protocol, tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("protocol", ["simplecache", "filecache"])
+def test_cached_batch_write_discarded_on_context_error(protocol, tmp_path, m):
+    m.pipe_file("/out/0", b"original")
+    files = fsspec.open_files(
+        [f"{protocol}::memory://out/{i}" for i in range(2)],
+        "wb",
+        **{protocol: {"cache_storage": str(tmp_path)}},
+    )
+
+    with pytest.raises(RuntimeError, match="abort batch"):
+        with files as handles:
+            handles[0].write(b"partial")
+            handles[0].close()
+            raise RuntimeError("abort batch")
+
+    assert m.cat_file("/out/0") == b"original"
+    assert not m.exists("/out/1")
+    assert all(f.closed for f in handles)
+    assert all(not os.path.exists(f.name) for f in handles)
+
+
+@pytest.mark.parametrize("protocol", ["simplecache", "filecache"])
 def test_cached_append_text(protocol):
     fn = "memory://afile"
     with fsspec.open(fn, "w") as f:

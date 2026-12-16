@@ -554,6 +554,7 @@ class CachingFileSystem(ChainedFileSystem):
             "get_mapper",
             "open_many",
             "commit_many",
+            "discard_many",
             "hash_name",
             "__hash__",
             "__eq__",
@@ -737,6 +738,13 @@ class WholeFileCacheFileSystem(CachingFileSystem):
                 os.remove(f.name)
             except FileNotFoundError:
                 pass
+        self._cache_size = None
+
+    def discard_many(self, open_files):
+        # Do not publish staged files when an open_files write context fails.
+        with ExitStack() as stack:
+            for f in open_files:
+                stack.callback(f.discard)
         self._cache_size = None
 
     def _make_local_details(self, path, uid=None):
@@ -1262,10 +1270,13 @@ class LocalTempFile:
             self.commit()
 
     def discard(self):
-        self.fh.close()
-        # Repeated writes in one transaction can share a cache filename.
-        with suppress(FileNotFoundError):
-            os.remove(self.fn)
+        try:
+            self.fh.close()
+        finally:
+            self.closed = True
+            # Repeated writes in one transaction can share a cache filename.
+            with suppress(FileNotFoundError):
+                os.remove(self.fn)
 
     def commit(self):
         # calling put() with list arguments avoids path expansion and additional operations

@@ -174,6 +174,8 @@ class OpenFiles(list):
     A special case is made for caching filesystems - the files will
     be down/uploaded together at the start or end of the context, and
     this may happen concurrently, if the target filesystem supports it.
+    If the context exits with an exception, simplecache and filecache
+    discard the staged batch writes.
     """
 
     def __init__(self, *args, mode="rb", fs=None):
@@ -205,6 +207,7 @@ class OpenFiles(list):
 
     def __exit__(self, *args):
         fs = self.fs
+        exc_type = args[0] if args else None
         with ExitStack() as stack:
             if "r" in self.mode:
                 # open_many() returns files without populating the OpenFile objects.
@@ -215,8 +218,10 @@ class OpenFiles(list):
         if "r" not in self.mode:
             while True:
                 if hasattr(fs, "open_many"):
-                    # check for concurrent cache upload
-                    fs.commit_many(self.files)
+                    if exc_type is not None and hasattr(fs, "discard_many"):
+                        fs.discard_many(self.files)
+                    else:
+                        fs.commit_many(self.files)
                     return
                 if hasattr(fs, "fs") and fs.fs is not None:
                     fs = fs.fs
