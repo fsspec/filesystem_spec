@@ -373,6 +373,8 @@ class SFTPFileSystem(AbstractFileSystem):
         """
         logger.debug("Opening file %s", path)
         if kwargs.get("autocommit", True) is False:
+            if "x" in mode and self.exists(path):
+                raise FileExistsError(path)
             # writes to temporary file, move on commit
             path2 = "/".join([self.temppath, str(uuid.uuid4())])
             f = self.ftp.open(
@@ -405,7 +407,13 @@ class SFTPFileSystem(AbstractFileSystem):
 
 def commit_a_file(self):
     if self.exclusive:
-        self.fs.ftp.rename(self.temppath, self.targetpath)
+        try:
+            self.fs.ftp.rename(self.temppath, self.targetpath)
+        except OSError as exc:
+            # SFTP v3 reports an existing destination as a generic failure.
+            if self.fs.exists(self.targetpath):
+                raise FileExistsError(self.targetpath) from exc
+            raise
     else:
         self.fs.mv(self.temppath, self.targetpath)
 

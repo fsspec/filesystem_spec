@@ -1072,11 +1072,14 @@ def test_known_hosts_and_policy_are_part_of_the_instance_cache(sshd, home):
 def test_exclusive_transaction_does_not_replace_target(
     fake_client, tmp_path, target_state, exclusive
 ):
+    opened = []
+
     class LocalSFTP:
         def local(self, path):
             return tmp_path / path.lstrip("/")
 
         def open(self, path, mode, bufsize=-1):
+            opened.append(path)
             # Paramiko accepts x as a flag combined with w; builtin open does not.
             if "x" in mode:
                 mode = mode.replace("w", "")
@@ -1117,6 +1120,8 @@ def test_exclusive_transaction_does_not_replace_target(
         with pytest.raises(FileExistsError):
             write()
         assert target.read_bytes() == b"original"
+    if target_state == "existing" and exclusive:
+        assert opened == []
     assert list((tmp_path / "tmp").iterdir()) == []
     assert not fs._intrans
 
@@ -1166,6 +1171,8 @@ def writable_sshd(tmp_path, monkeypatch, request):
                 return paramiko.SFTPServer.convert_errno(exc.errno)
 
         def rename(self, old, new):
+            if getattr(request, "param", None) == "deny_rename":
+                return paramiko.SFTP_PERMISSION_DENIED
             try:
                 os.link(self.local(old), self.local(new))
                 self.local(old).unlink()
@@ -1202,9 +1209,29 @@ def test_exclusive_transaction_over_sftp(writable_sshd, tmp_path, target_state):
             write()
             assert target.read_bytes() == b"new"
         else:
-            with pytest.raises(OSError):
+            with pytest.raises(FileExistsError):
                 write()
             assert target.read_bytes() == b"original"
+        assert list((tmp_path / "tmp").iterdir()) == []
+        assert not fs._intrans
+    finally:
+        fs.ftp.close()
+        fs.client.close()
+
+
+@pytest.mark.parametrize("writable_sshd", ["deny_rename"], indirect=True)
+def test_exclusive_transaction_keeps_unrelated_rename_error(writable_sshd, tmp_path):
+    port, key = writable_sshd
+    known_hosts = tmp_path / "known_hosts"
+    _write_known_hosts(known_hosts, port, key)
+    (tmp_path / "tmp").mkdir()
+    fs = _connect(port, known_hosts=str(known_hosts), host_key_policy="reject")
+    try:
+        with pytest.raises(PermissionError):
+            with fs.transaction:
+                with fs.open("/artifact", "wbx") as f:
+                    f.write(b"new")
+        assert not (tmp_path / "artifact").exists()
         assert list((tmp_path / "tmp").iterdir()) == []
         assert not fs._intrans
     finally:
