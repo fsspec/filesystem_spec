@@ -91,6 +91,10 @@ class WriteCachedTransaction(Transaction):
             except Exception:
                 logger.debug("Discarding failed cached transaction", exc_info=True)
             raise
+        for f in self.files:
+            release_exclusive = getattr(f, "_release_exclusive", None)
+            if release_exclusive is not None:
+                release_exclusive()
         self.files.clear()
         self.fs._intrans = False
         self.fs._transaction = None
@@ -1295,7 +1299,11 @@ class LocalTempFile:
         self.fh.close()
         self.closed = True
         if self.autocommit:
-            self.commit()
+            try:
+                self.commit()
+            except BaseException:
+                self._release_exclusive()
+                raise
 
     def discard(self):
         self.fh.close()

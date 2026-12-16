@@ -2574,16 +2574,30 @@ def test_exclusive_open_releases_lock_after_upload_retry(
     with pytest.raises(OSError, match="temporary upload failure"):
         staged.close()
 
-    with pytest.raises(FileExistsError):
-        fs.open(path, "xb")
-
-    staged.commit()
+    with fs.open(path, "xb") as f:
+        f.write(b"retry")
     assert m.cat_file(path) == b"retry"
     m.rm(path)
 
     with fs.open(path, "xb") as f:
         f.write(b"new writer")
     assert m.cat_file(path) == b"new writer"
+
+
+@pytest.mark.parametrize("protocol", ["simplecache", "filecache"])
+def test_exclusive_open_releases_lock_after_transaction(protocol, tmp_path, m):
+    fs = fsspec.filesystem(protocol, fs=m, cache_storage=str(tmp_path))
+    path = "/transaction"
+
+    with fs.transaction:
+        with fs.open(path, "xb") as f:
+            f.write(b"first")
+    assert m.cat_file(path) == b"first"
+
+    m.rm(path)
+    with fs.open(path, "xb") as f:
+        f.write(b"second")
+    assert m.cat_file(path) == b"second"
 
 
 def test_simplecache_pipe_file_create_mode(tmp_path):
