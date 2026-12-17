@@ -655,6 +655,10 @@ class WholeFileCacheFileSystem(CachingFileSystem):
     local_file = True
 
     def open_many(self, open_files, **kwargs):
+        if any(of.compression is not None for of in open_files):
+            raise NotImplementedError(
+                "Cached batch opens do not support compression wrappers"
+            )
         paths = [of.path for of in open_files]
         self._mkcache()
         if "r" not in open_files.mode:

@@ -1,4 +1,5 @@
 import asyncio
+import gzip
 import json
 import os
 import pathlib
@@ -1059,6 +1060,39 @@ def test_cached_open_close_read(ftp_writable):
         assert f.read(1) == b"t"
     # Regression test for <https://github.com/fsspec/filesystem_spec/issues/845>
     assert fs._metadata.cached_files[-1]["/out_block"]["blocks"] == {0}
+
+
+@pytest.mark.parametrize("protocol", ["simplecache", "filecache"])
+@pytest.mark.parametrize("mode", ["rb", "at", "wt"])
+@pytest.mark.parametrize("compression", ["gzip", "infer"])
+def test_cached_batch_rejects_compressed_opens(
+    tmp_path, m, protocol, mode, compression
+):
+    original = gzip.compress(b"first record\n")
+    prefix = f"/compressed-batch-{protocol}-{mode}-{compression}"
+    existing_path = f"{prefix}/records.gz"
+    new_path = f"{prefix}/new.gz"
+    m.pipe_file(existing_path, original)
+    paths = [f"{protocol}::memory://{existing_path.lstrip('/')}"]
+    if "r" not in mode:
+        paths.insert(0, f"{protocol}::memory://{new_path.lstrip('/')}")
+    batch = fsspec.open_files(
+        paths,
+        mode=mode,
+        compression=compression,
+        **{protocol: {"cache_storage": str(tmp_path)}},
+    )
+    with pytest.raises(NotImplementedError, match="compression"):
+        with batch as files:
+            if "r" in mode:
+                files[0].read()
+            else:
+                for f in files:
+                    f.write("second record\n")
+
+    assert not m.exists(new_path)
+    assert m.cat_file(existing_path) == original
+    assert not list(tmp_path.iterdir())
 
 
 @pytest.mark.parametrize("impl", ["filecache", "simplecache"])
