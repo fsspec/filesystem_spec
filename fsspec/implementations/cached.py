@@ -26,7 +26,7 @@ from fsspec.implementations.chained import ChainedFileSystem
 from fsspec.implementations.local import LocalFileSystem
 from fsspec.spec import AbstractBufferedFile, AbstractFileSystem
 from fsspec.transaction import Transaction
-from fsspec.utils import infer_compression
+from fsspec.utils import infer_compression, open_nofollow
 
 if TYPE_CHECKING:
     from fsspec.implementations.cache_mapper import AbstractCacheMapper
@@ -1224,7 +1224,7 @@ class LocalTempFile:
 
     def __init__(self, fs, path, fn, mode="wb", autocommit=True, seek=0, **kwargs):
         self.fn = fn
-        self.fh = open(fn, mode)
+        self.fh = open_nofollow(fn, mode)
         self.mode = mode
         if seek:
             self.fh.seek(seek)
