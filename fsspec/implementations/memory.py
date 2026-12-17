@@ -529,7 +529,11 @@ def _standard_container_reads(container, builtin):
             None,
         )
         if namespace is not None:
-            if type(namespace) is not GetSetDescriptorType:
+            if (
+                type(namespace) is not GetSetDescriptorType
+                or namespace.__name__ != "__dict__"
+                or namespace.__objclass__ not in cls.__mro__
+            ):
                 return False
             attrs = object.__getattribute__(container, "__dict__")
             if type(attrs) is not dict or "get" in attrs:

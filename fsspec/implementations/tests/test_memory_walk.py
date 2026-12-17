@@ -785,7 +785,8 @@ def test_walk_custom_get_protocol(kind, after, mode, detail, topdown):
     assert run(MemoryFileSystem) == run(GenericMemory)
 
 
-def test_walk_container_instance_namespace_descriptor():
+@pytest.mark.parametrize("kind", ["property", "foreign"])
+def test_walk_container_instance_namespace_descriptor(kind):
     def run(cls):
         fs = cls(global_store=False, skip_instance_cache=True)
         populate(fs)
@@ -797,7 +798,18 @@ def test_walk_container_instance_namespace_descriptor():
                 calls.append("namespace getter")
                 raise AssertionError("walk must not resolve the container namespace")
 
-        fs.store = Store(fs.store)
+        if kind == "foreign":
+
+            class Other(dict):
+                pass
+
+            class Foreign(dict):
+                __dict__ = Other.__dict__["__dict__"]
+
+            store_type = Foreign
+        else:
+            store_type = Store
+        fs.store = store_type(fs.store)
         result = list(fs.walk("/tree", detail=True))
         assert calls == []
         return result
