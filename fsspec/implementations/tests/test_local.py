@@ -176,6 +176,40 @@ def test_cats():
         assert out == {b"a,b\n1,2\n"[1:-1], b"a,b\n3,4\n"[1:-1]}
 
 
+def test_cat_ranges(tmpdir):
+    fs = fsspec.filesystem("file")
+    fn1, fn2 = str(tmpdir / "file1"), str(tmpdir / "file2")
+    fs.pipe(fn1, b"0123456789")
+    fs.pipe(fn2, b"abcdefghij")
+    ranges = [(None, None), (2, 5), (None, 3), (7, None), (-3, None), (1, -2), (5, 2)]
+    paths = [fn1] * len(ranges) + [fn2] * len(ranges) + [fn1, fn2, fn1]
+    starts = [s for s, _ in ranges] * 2 + [0, 9, 4]
+    ends = [e for _, e in ranges] * 2 + [10, 10, 6]
+
+    with patch.object(fs, "open", wraps=fs.open) as opened:
+        out = fs.cat_ranges(paths, starts, ends)
+
+    assert out == [fs.cat_file(p, s, e) for p, s, e in zip(paths, starts, ends)]
+    assert fs.cat_ranges(paths, starts, ends, max_gap=100) == out
+    assert [c.args[0] for c in opened.call_args_list] == [fn1, fn2, fn1, fn2, fn1]
+
+
+def test_cat_ranges_missing(tmpdir):
+    fs = fsspec.filesystem("file")
+    fn = str(tmpdir / "file")
+    missing = str(tmpdir / "missing")
+    fs.pipe(fn, b"0123456789")
+
+    out = fs.cat_ranges([fn, missing, missing, fn], [0, 0, 0, 5], [2, 2, 2, 7])
+    assert out[0] == b"01"
+    assert isinstance(out[1], FileNotFoundError)
+    assert isinstance(out[2], FileNotFoundError)
+    assert out[3] == b"56"
+
+    with pytest.raises(FileNotFoundError):
+        fs.cat_ranges([fn, missing], [0, 0], [2, 2], on_error="raise")
+
+
 def test_urlpath_expand_write():
     """Make sure * is expanded in file paths when writing."""
     _, _, paths = get_fs_token_paths("prefix-*.csv", mode="wb", num=2)

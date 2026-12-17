@@ -318,7 +318,9 @@ class FTPFileSystem(AbstractFileSystem):
             # NB: "/" does not "exist" as it has no directory entry
             if not exist_ok:
                 raise FileExistsError(f"{path} exists without `exist_ok`")
-            # exists_ok=True -> no-op
+            if self.isfile(path):
+                raise FileExistsError(f"{path} exists and is not a directory")
+            # exist_ok=True and a directory -> no-op
         else:
             self.mkdir(path, create_parents=True)
 

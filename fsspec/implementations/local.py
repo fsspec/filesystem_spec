@@ -12,7 +12,7 @@ from fsspec.compression import compr
 from fsspec.core import get_compression
 from fsspec.utils import isfilelike, stringify_path
 
-from ..spec import AbstractFileSystem
+from ..spec import AbstractFileSystem, _read_range
 
 logger = logging.getLogger("fsspec.local")
 
@@ -161,6 +161,40 @@ class LocalFileSystem(AbstractFileSystem):
         if mode == "create" and self.exists(path2):
             raise FileExistsError(path2)
         return self.cp_file(path1, path2, **kwargs)
+
+    def cat_ranges(
+        self, paths, starts, ends, max_gap=None, on_error="return", **kwargs
+    ):
+        if not isinstance(paths, list):
+            raise TypeError
+        if not isinstance(starts, list):
+            starts = [starts] * len(paths)
+        if not isinstance(ends, list):
+            ends = [ends] * len(paths)
+        if len(starts) != len(paths) or len(ends) != len(paths):
+            raise ValueError
+        out = []
+        f = open_path = None
+        try:
+            for path, start, end in zip(paths, starts, ends):
+                try:
+                    # consecutive ranges of the same file share one open file
+                    if path != open_path:
+                        if f is not None:
+                            f.close()
+                            f = open_path = None
+                        f = self.open(path, "rb", **kwargs)
+                        open_path = path
+                    out.append(_read_range(f, 0 if start is None else start, end))
+                except Exception as e:
+                    if on_error == "return":
+                        out.append(e)
+                    else:
+                        raise
+        finally:
+            if f is not None:
+                f.close()
+        return out
 
     def mv(self, path1, path2, recursive: bool = True, **kwargs):
         """Move files/directories

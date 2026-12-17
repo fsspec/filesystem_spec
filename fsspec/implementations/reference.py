@@ -917,6 +917,8 @@ class ReferenceFileSystem(AsyncFileSystem):
             self.ls("")
         rpath = self.expand_path(rpath, recursive=recursive, maxdepth=maxdepth)
         fs = fsspec.filesystem("file", auto_mkdir=True)
+        if isinstance(lpath, (str, os.PathLike)):
+            lpath = fs._strip_protocol(lpath)
         targets = other_paths(rpath, lpath)
         if isinstance(lpath, str):
             # The names came from the source listing; ".." in one of them
@@ -1263,7 +1265,17 @@ class ReferenceFileSystem(AsyncFileSystem):
         if detail:
             if not self.dircache:
                 self._dircache_from_items()
-            return {k: self._ls_from_cache(k)[0] for k in r}
+            # Scan each parent listing once, rather than once for every file
+            # it contains. Keep the cached records (including resolved sizes).
+            parents = {self._parent(k) for k in r}
+            details = {
+                entry["name"]: entry
+                for parent in parents
+                for entry in self.dircache.get(parent, ())
+            }
+            return {
+                k: details[k] if k in details else self._ls_from_cache(k)[0] for k in r
+            }
         else:
             return r
 

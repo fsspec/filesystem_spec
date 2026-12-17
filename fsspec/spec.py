@@ -899,40 +899,7 @@ class AbstractFileSystem(metaclass=_Cached):
         """
         # explicitly set buffering off?
         with self.open(path, "rb", **kwargs) as f:
-            # A negative start or end counts back from the file length. Only
-            # fsspec's own file classes expose `.size`; a plain file (e.g. from
-            # the caching filesystems) does not, so measure with a seek instead.
-            needs_size = (start is not None and start < 0) or (
-                end is not None and end < 0
-            )
-            size = None
-            seeked_for_size = False
-            if needs_size:
-                size = getattr(f, "size", None)
-                if size is None:
-                    size = f.seek(0, 2)
-                    seeked_for_size = True
-            if start is not None:
-                if start >= 0:
-                    f.seek(start)
-                else:
-                    f.seek(max(0, size + start))
-            elif seeked_for_size:
-                # measuring the size above moved the cursor to the end; with no
-                # start given, put it back so the read begins at the start. When
-                # .size was used instead, or nothing was measured, the cursor
-                # is untouched, as before, so a plain full read still works
-                # on non-seekable files.
-                f.seek(0)
-            if end is not None:
-                if end < 0:
-                    # a negative end counts back from the end, as the start
-                    # does, and clamps at the start of the file
-                    end = max(0, size + end)
-                # a range that ends at or before where it starts is empty; a
-                # negative length would instead mean "read to the end"
-                return f.read(max(0, end - f.tell()))
-            return f.read()
+            return _read_range(f, start, end)
 
     def pipe_file(self, path, value, mode="overwrite", **kwargs):
         """Set the bytes of given file"""
@@ -2140,6 +2107,29 @@ class AbstractBufferedFile(io.IOBase):
                 self.size = size
             else:
                 self.size = self.details["size"]
+            cat_ranges = getattr(self.fs, "cat_ranges", None)
+            if (
+                cache_type == "blockcache"
+                and "multi_fetcher" not in cache_options
+                and cat_ranges is not None
+                and getattr(cat_ranges, "__func__", None)
+                is not AbstractFileSystem.cat_ranges
+            ):
+                # The filesystem has its own cat_ranges (every async one does), so
+                # let BlockCache send its runs of missing blocks through it. The
+                # default cat_ranges calls cat_file per range, which reopens the
+                # file each time, so _fetch_range on this file is cheaper there.
+                path = self.path
+
+                def multi_fetcher(ranges):
+                    return cat_ranges(
+                        [path] * len(ranges),
+                        [start for start, _ in ranges],
+                        [end for _, end in ranges],
+                        on_error="raise",
+                    )
+
+                cache_options = {**cache_options, "multi_fetcher": multi_fetcher}
             self.cache = caches[cache_type](
                 self.blocksize, self._fetch_range, self.size, **cache_options
             )
@@ -2523,3 +2513,39 @@ def reopen(fs, path, mode, blocksize, loc, size, autocommit, cache_type, kwargs)
     if loc > 0:
         file.seek(loc)
     return file
+
+
+def _read_range(f, start, end):
+    """Read bytes ``start`` to ``end`` of a newly opened file, as ``cat_file`` does"""
+    # A negative start or end counts back from the file length. Only
+    # fsspec's own file classes expose `.size`; a plain file (e.g. from
+    # the caching filesystems) does not, so measure with a seek instead.
+    needs_size = (start is not None and start < 0) or (end is not None and end < 0)
+    size = None
+    seeked_for_size = False
+    if needs_size:
+        size = getattr(f, "size", None)
+        if size is None:
+            size = f.seek(0, 2)
+            seeked_for_size = True
+    if start is not None:
+        if start >= 0:
+            f.seek(start)
+        else:
+            f.seek(max(0, size + start))
+    elif seeked_for_size:
+        # measuring the size above moved the cursor to the end; with no
+        # start given, put it back so the read begins at the start. When
+        # .size was used instead, or nothing was measured, the cursor
+        # is untouched, as before, so a plain full read still works
+        # on non-seekable files.
+        f.seek(0)
+    if end is not None:
+        if end < 0:
+            # a negative end counts back from the end, as the start
+            # does, and clamps at the start of the file
+            end = max(0, size + end)
+        # a range that ends at or before where it starts is empty; a
+        # negative length would instead mean "read to the end"
+        return f.read(max(0, end - f.tell()))
+    return f.read()

@@ -8,10 +8,116 @@ import uuid
 from .asyn import AsyncFileSystem, _run_coros_in_chunks, sync_wrapper
 from .callbacks import DEFAULT_CALLBACK
 from .core import filesystem, get_filesystem_class, split_protocol, url_to_fs
-from .utils import check_contained
+from .implementations.chained import ChainedFileSystem
+from .implementations.dirfs import DirFileSystem
+from .implementations.local import LocalFileSystem
+from .utils import _escapes_root, check_contained
 
 _generic_fs = {}
 logger = logging.getLogger("fsspec.generic")
+
+
+def _normalize_rsync_root(root: str) -> str:
+    if "://" in root:
+        scheme, rest = root.split("://", 1)
+        if not rest:
+            return root
+        if not rest.strip("/"):
+            return f"{scheme}:///"
+        if len(rest) >= 3 and rest[1] == ":" and not rest[2:].strip("/"):
+            return f"{scheme}://{rest[:2]}/"
+        return f"{scheme}://{rest.rstrip('/')}"
+    if not root.strip("/"):
+        return "/" if root.startswith("/") else root
+    if len(root) >= 3 and root[1] == ":" and not root[2:].strip("/"):
+        return f"{root[:2]}/"
+    return root.rstrip("/")
+
+
+def _extract_rsync_rel(path: str, root: str) -> str:
+    root_norm = _normalize_rsync_root(root)
+    if path in (root, root_norm):
+        return ""
+    if root_norm.endswith("://"):
+        if path.startswith(root_norm):
+            return path.removeprefix(root_norm).removeprefix("/")
+    else:
+        prefix = root_norm if root_norm.endswith("/") else root_norm + "/"
+        if path.startswith(prefix):
+            return path.removeprefix(prefix)
+        if root_norm.endswith(":///") and path == root_norm.removesuffix("/"):
+            return ""
+    raise ValueError(f"path {path!r} is outside the root {root!r}")
+
+
+def _join_rsync_url(root: str, rel: str, root_fs=None) -> str:
+    root_norm = _normalize_rsync_root(root)
+    if not rel:
+        return root_norm
+    if root_norm.endswith("://"):
+        sep = "/" if getattr(root_fs, "root_marker", "") == "/" else ""
+        return f"{root_norm}{sep}{rel}"
+    return f"{root_norm}{'' if root_norm.endswith('/') else '/'}{rel}"
+
+
+def _map_rsync_url(path: str, src: str, dst: str, dst_fs=None) -> tuple[str, str]:
+    rel = _extract_rsync_rel(path, src)
+    target = _join_rsync_url(dst, rel, dst_fs)
+    src_norm = _normalize_rsync_root(src)
+    if (
+        not rel
+        and not src_norm.endswith("/")
+        and path == src_norm + "/"
+        and not target.endswith("/")
+    ):
+        # Preserve a zero-byte "prefix/" marker object naming the root itself.
+        target += "/"
+    return rel, target
+
+
+def _local_dest_mapper(dest_fs):
+    """Return a URL-to-local-path mapper if ``dest_fs`` targets LocalFileSystem."""
+    transforms = []
+    cur = dest_fs
+    seen = set()
+    while id(cur) not in seen:
+        seen.add(id(cur))
+        if isinstance(cur, LocalFileSystem):
+            break
+        if isinstance(cur, DirFileSystem):
+            transforms.append(cur._join)
+            cur = cur.fs
+        elif hasattr(cur, "sync_fs"):
+            transforms.append(cur._strip_protocol)
+            cur = cur.sync_fs
+        elif isinstance(cur, ChainedFileSystem) and hasattr(cur, "fs"):
+            transforms.append(cur._strip_protocol)
+            cur = cur.fs
+        else:
+            return None
+    else:
+        return None
+
+    local_fs = cur
+
+    def to_local(url: str) -> str:
+        p = url
+        for fn in transforms:
+            p = fn(p)
+        return local_fs._strip_protocol(p)
+
+    return to_local
+
+
+def _check_relative_depth(
+    source_path: str, rel: str, destination: str, split_backslash: bool
+) -> None:
+    norm_rel = rel.replace("\\", "/") if split_backslash else rel
+    if _escapes_root(norm_rel):
+        raise ValueError(
+            f"path {source_path!r} would be copied outside the destination "
+            f"{destination!r}"
+        )
 
 
 def set_generic_fs(protocol, **storage_options):
@@ -35,6 +141,32 @@ def _resolve_fs(url, method, protocol=None, storage_options=None):
         fs, _ = url_to_fs(url, **storage_options.get(protocol, {}))
         return fs
     raise ValueError(f"Unknown FS resolution method: {method}")
+
+
+def _info_value(info, field):
+    """Value of ``field`` in a file's info dict; ``field`` may be a key or a function"""
+    return field(info) if callable(field) else info[field]
+
+
+def _copy_always(source_info, dest_info, source_field, dest_field):
+    return True
+
+
+def _copy_never(source_info, dest_info, source_field, dest_field):
+    return False
+
+
+def _copy_if_different(source_info, dest_info, source_field, dest_field):
+    return _info_value(source_info, source_field) != _info_value(dest_info, dest_field)
+
+
+# For each ``update_cond`` of ``rsync``: whether to copy a file that already
+# exists in the destination, given the info of the source and destination files
+_UPDATE_CONDITIONS = {
+    "always": _copy_always,
+    "never": _copy_never,
+    "different": _copy_if_different,
+}
 
 
 def rsync(
@@ -77,7 +209,8 @@ def rsync(
         the destination. If "never", files that exist in the destination are
         not copied again. If "different" (default), only copy if the info
         fields given by ``source_field`` and ``dest_field`` (usually "size")
-        are different. Other comparisons may be added in the future.
+        are different. Other comparisons may be added in the future. Any
+        other value raises ``ValueError``.
     inst_kwargs: dict|None
         If ``fs`` is None, use this set of keyword arguments to make a
         GenericFileSystem instance
@@ -89,53 +222,62 @@ def rsync(
     -------
     dict of the copy operations that were performed, {source: destination}
     """
+    try:
+        should_copy = _UPDATE_CONDITIONS[update_cond]
+    except KeyError:
+        raise ValueError(
+            f"Unknown update_cond {update_cond!r}, "
+            f"must be one of {', '.join(map(repr, _UPDATE_CONDITIONS))}"
+        ) from None
     fs = fs or GenericFileSystem(**(inst_kwargs or {}))
     source = fs._strip_protocol(source)
     destination = fs._strip_protocol(destination)
     allfiles = fs.find(source, withdirs=True, detail=True)
     if not fs.isdir(source):
         raise ValueError("Can only rsync on a directory")
+    dest_fs = _resolve_fs(destination, fs.method, storage_options=fs.st_opts)
+    to_local = _local_dest_mapper(dest_fs)
+    split_backslash = to_local is not None and os.sep != "/"
     # The names came from the source listing; ".." in one of them would
     # otherwise place the copy above the destination.
-    check_contained(destination, [a.replace(source, destination, 1) for a in allfiles])
+    mapped = {}
+    for a in allfiles:
+        rel, target = _map_rsync_url(a, source, destination, dest_fs)
+        _check_relative_depth(a, rel, destination, split_backslash)
+        mapped[a] = target
+    if to_local is not None:
+        check_contained(
+            to_local(destination),
+            [to_local(target) for target in mapped.values()],
+        )
     otherfiles = fs.find(destination, withdirs=True, detail=True)
     dirs = [
         a
         for a, v in allfiles.items()
-        if v["type"] == "directory"
-        and a.replace(source, destination, 1) not in otherfiles
+        if v["type"] == "directory" and mapped[a] not in otherfiles
     ]
     logger.debug(f"{len(dirs)} directories to create")
     if dirs:
-        fs.make_many_dirs(
-            [dirn.replace(source, destination, 1) for dirn in dirs], exist_ok=True
-        )
+        fs.make_many_dirs([mapped[dirn] for dirn in dirs], exist_ok=True)
     allfiles = {a: v for a, v in allfiles.items() if v["type"] == "file"}
     logger.debug(f"{len(allfiles)} files to consider for copy")
-    to_delete = [
-        o
-        for o, v in otherfiles.items()
-        if o.replace(destination, source, 1) not in allfiles and v["type"] == "file"
-    ]
+    to_delete = []
+    if delete_missing:
+        src_fs = _resolve_fs(source, fs.method, storage_options=fs.st_opts)
+        to_delete = [
+            o
+            for o, v in otherfiles.items()
+            if v["type"] == "file"
+            and _map_rsync_url(o, destination, source, src_fs)[1] not in allfiles
+        ]
     for k, v in allfiles.copy().items():
-        otherfile = k.replace(source, destination, 1)
-        if otherfile in otherfiles:
-            if update_cond == "always":
-                allfiles[k] = otherfile
-            elif update_cond == "never":
-                allfiles.pop(k)
-            elif update_cond == "different":
-                inf1 = source_field(v) if callable(source_field) else v[source_field]
-                v2 = otherfiles[otherfile]
-                inf2 = dest_field(v2) if callable(dest_field) else v2[dest_field]
-                if inf1 != inf2:
-                    # details mismatch, make copy
-                    allfiles[k] = otherfile
-                else:
-                    # details match, don't copy
-                    allfiles.pop(k)
+        otherfile = mapped[k]
+        exists_in_destination = otherfile in otherfiles
+        if exists_in_destination and not should_copy(
+            v, otherfiles[otherfile], source_field, dest_field
+        ):
+            allfiles.pop(k)
         else:
-            # file not in target yet
             allfiles[k] = otherfile
     logger.debug(f"{len(allfiles)} files to copy")
     if allfiles:
@@ -329,7 +471,7 @@ class GenericFileSystem(AsyncFileSystem):
         path1: list[str],
         path2: list[str],
         recursive: bool = False,
-        on_error: str = "ignore",
+        on_error: str | None = None,
         maxdepth: int | None = None,
         batch_size: int | None = None,
         tempdir: str | None = None,
@@ -359,17 +501,17 @@ class GenericFileSystem(AsyncFileSystem):
 
         if fs is fs2:
             if fs.async_impl:
-                return await fs._copy(path1, path2, **kwargs)
+                return await fs._copy(path1, path2, on_error=on_error, **kwargs)
             else:
-                return fs.copy(path1, path2, **kwargs)
+                return fs.copy(path1, path2, on_error=on_error, **kwargs)
 
-        await copy_file_op(
-            fs, path1, fs2, path2, tempdir, batch_size, on_error=on_error
+        return await copy_file_op(
+            fs, path1, fs2, path2, tempdir, batch_size, on_error=on_error or "raise"
         )
 
 
 async def copy_file_op(
-    fs1, url1, fs2, url2, tempdir=None, batch_size=20, on_error="ignore"
+    fs1, url1, fs2, url2, tempdir=None, batch_size=20, on_error="raise"
 ):
     import tempfile
 
@@ -389,10 +531,12 @@ async def copy_file_op(
         )
     if on_error == "return":
         return out
-    elif on_error == "raise":
-        for o in out:
-            if isinstance(o, Exception):
-                raise o
+    for o in out:
+        # as in AsyncFileSystem._copy, "ignore" only covers missing files
+        if isinstance(o, Exception) and not (
+            on_error == "ignore" and isinstance(o, FileNotFoundError)
+        ):
+            raise o
 
 
 async def _copy_file_op(fs1, url1, fs2, url2, local, on_error="ignore"):
