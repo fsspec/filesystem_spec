@@ -37,6 +37,9 @@ Fixes
 - Honor ``exist_ok=False`` in Arrow-backed ``makedirs`` operations (#2415).
 - Accept caller-owned file-like destinations in asynchronous reference downloads.
 - Persist cache entry removal so a partial refill after eviction does not reuse stale block metadata.
+- Ignore a cache metadata entry whose file name resolves outside its storage
+  directory, so a shared or pre-populated cache cannot make the caching
+  filesystems read or delete a file elsewhere on disk.
 - Raise ``IsADirectoryError`` when opening a GitHub directory.
 - Keep the mode of an existing local file when a transaction commit replaces it,
   instead of resetting it to the umask default
