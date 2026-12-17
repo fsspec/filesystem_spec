@@ -1,4 +1,5 @@
 import asyncio
+import gc
 import json
 import os
 import pathlib
@@ -2598,6 +2599,56 @@ def test_exclusive_open_releases_lock_after_transaction(protocol, tmp_path, m):
     with fs.open(path, "xb") as f:
         f.write(b"second")
     assert m.cat_file(path) == b"second"
+
+
+@pytest.mark.parametrize("protocol", ["simplecache", "filecache"])
+def test_exclusive_open_retries_after_partial_batch_upload(
+    protocol, tmp_path, m, monkeypatch
+):
+    files = fsspec.open_files(
+        [f"{protocol}::memory://first", f"{protocol}::memory://second"],
+        "xb",
+        **{protocol: {"cache_storage": str(tmp_path)}},
+    )
+    fs = files.fs
+    put = fs.fs.put
+
+    def partial_failure(sources, targets, **kwargs):
+        put(sources[:1], targets[:1], **kwargs)
+        raise OSError("controlled batch upload failure")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(fs.fs, "put", partial_failure)
+        with pytest.raises(OSError, match="controlled batch upload failure"):
+            with files as handles:
+                handles[0].write(b"first")
+                handles[0].flush()
+                handles[1].write(b"unfinished")
+
+    assert m.cat_file("/first") == b"first"
+    assert not m.exists("/second")
+    assert all(f.closed for f in handles)
+    assert (tmp_path / fs._mapper("/second")).read_bytes() == b"unfinished"
+    with fs.open("/second", "xb") as f:
+        f.write(b"retry")
+    assert m.cat_file("/second") == b"retry"
+    assert all(f.closed for f in handles)
+
+
+@pytest.mark.parametrize("protocol", ["simplecache", "filecache"])
+def test_exclusive_open_releases_reservation_when_writer_is_abandoned(
+    protocol, tmp_path, m
+):
+    fs = fsspec.filesystem(protocol, fs=m, cache_storage=str(tmp_path))
+    staged = fs.open("/abandoned", "xb")
+    staged.write(b"not committed")
+    del staged
+    gc.collect()
+
+    assert not m.exists("/abandoned")
+    with fs.open("/abandoned", "xb") as f:
+        f.write(b"replacement")
+    assert m.cat_file("/abandoned") == b"replacement"
 
 
 def test_simplecache_pipe_file_create_mode(tmp_path):

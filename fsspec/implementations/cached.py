@@ -33,8 +33,19 @@ if TYPE_CHECKING:
     from fsspec.implementations.cache_mapper import AbstractCacheMapper
 
 logger = logging.getLogger("fsspec.cached")
+# Track active in-process exclusive cache writers.
 _active_exclusive_temp_files = set()
 _active_exclusive_temp_files_lock = threading.Lock()
+
+
+def _finalize_exclusive_temp_file(fh, path):
+    try:
+        fh.close()
+    except Exception:
+        logger.debug("Closing abandoned exclusive cache writer failed", exc_info=True)
+    finally:
+        with _active_exclusive_temp_files_lock:
+            _active_exclusive_temp_files.discard(path)
 
 
 @contextmanager
@@ -751,8 +762,34 @@ class WholeFileCacheFileSystem(CachingFileSystem):
         return files
 
     def commit_many(self, open_files):
-        self.fs.put([f.fn for f in open_files], [f.path for f in open_files])
-        [f.close() for f in open_files]
+        try:
+            self.fs.put([f.fn for f in open_files], [f.path for f in open_files])
+            for f in open_files:
+                f.close()
+        except BaseException:
+            # A failed batch may already have published some destinations.
+            # Close exclusive writers without attempting individual uploads.
+            def close_failed_writer(f):
+                if f._exclusive_path is None:
+                    return
+                autocommit = f.autocommit
+                f.autocommit = False
+                try:
+                    f.close()
+                except Exception:
+                    logger.debug(
+                        "Closing exclusive writer after batch upload failure failed",
+                        exc_info=True,
+                    )
+                else:
+                    f._release_exclusive()
+                finally:
+                    f.autocommit = autocommit
+
+            with ExitStack() as stack:
+                for f in open_files:
+                    stack.callback(close_failed_writer, f)
+            raise
         for f in open_files:
             f._release_exclusive()
         for f in open_files:
@@ -1257,6 +1294,7 @@ class LocalTempFile:
     def __init__(self, fs, path, fn, mode="wb", autocommit=True, seek=0, **kwargs):
         self.fn = fn
         self._exclusive_path = None
+        self._exclusive_finalizer = None
         if "x" in mode:
             exclusive_path = os.path.normcase(os.path.abspath(fn))
             with _active_exclusive_temp_files_lock:
@@ -1269,6 +1307,10 @@ class LocalTempFile:
         except BaseException:
             self._release_exclusive()
             raise
+        if self._exclusive_path is not None:
+            self._exclusive_finalizer = weakref.finalize(
+                self, _finalize_exclusive_temp_file, self.fh, self._exclusive_path
+            )
         self.mode = mode
         if seek:
             self.fh.seek(seek)
@@ -1321,6 +1363,9 @@ class LocalTempFile:
 
     def _release_exclusive(self):
         if self._exclusive_path is not None:
+            if self._exclusive_finalizer is not None:
+                self._exclusive_finalizer.detach()
+                self._exclusive_finalizer = None
             with _active_exclusive_temp_files_lock:
                 _active_exclusive_temp_files.discard(self._exclusive_path)
             self._exclusive_path = None
