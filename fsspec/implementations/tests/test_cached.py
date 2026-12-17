@@ -1437,6 +1437,77 @@ def test_cached_append_binary(protocol):
 
 
 @pytest.mark.parametrize("protocol", ["simplecache", "filecache"])
+@pytest.mark.parametrize(("mode", "suffix"), [("a", "suffix"), ("ab", b"suffix")])
+def test_cached_append_open_files_preserves_backend_content(
+    protocol, mode, suffix, tmp_path, m
+):
+    m.pipe_file("/existing", b"prefix")
+    paths = [f"{protocol}::memory://{name}" for name in ("existing", "new")]
+    with fsspec.open_files(
+        paths, mode=mode, **{protocol: {"cache_storage": str(tmp_path)}}
+    ) as handles:
+        for handle in handles:
+            handle.write(suffix)
+
+    assert m.cat_file("/existing") == b"prefixsuffix"
+    assert m.cat_file("/new") == b"suffix"
+
+
+@pytest.mark.parametrize("protocol", ["simplecache", "filecache"])
+@pytest.mark.parametrize("layered", [False, True])
+def test_cached_append_open_files_refreshes_stale_copy(protocol, layered, tmp_path, m):
+    storage = str(tmp_path / "first")
+    cache = fsspec.filesystem(protocol, fs=m, cache_storage=storage)
+    m.pipe_file("/existing", b"old")
+    assert cache.cat("/existing") == b"old"
+    if layered:
+        storage = [storage, str(tmp_path / "second")]
+
+    m.pipe_file("/existing", b"current")
+    for suffix in (b"1", b"2"):
+        with fsspec.open_files(
+            ["/existing"], mode="ab", protocol=protocol, fs=m, cache_storage=storage
+        ) as handles:
+            handles[0].write(suffix)
+    assert m.cat_file("/existing") == b"current12"
+
+
+@pytest.mark.parametrize("protocol", ["simplecache", "filecache"])
+def test_cached_append_open_files_after_delete(protocol, tmp_path, m):
+    cache = fsspec.filesystem(protocol, fs=m, cache_storage=str(tmp_path))
+    m.pipe_file("/removed", b"old")
+    assert cache.cat("/removed") == b"old"
+    m.rm("/removed")
+    with fsspec.open_files(
+        ["/removed"], mode="ab", protocol=protocol, fs=m, cache_storage=str(tmp_path)
+    ) as handles:
+        handles[0].write(b"new")
+    assert m.cat_file("/removed") == b"new"
+
+
+@pytest.mark.parametrize("protocol", ["simplecache", "filecache"])
+def test_cached_append_open_files_failed_download(protocol, tmp_path, m, monkeypatch):
+    m.pipe_file("/existing", b"original")
+
+    def fail_download(path, local, **kwargs):
+        pathlib.Path(local).write_bytes(b"partial")
+        raise OSError("download failed")
+
+    monkeypatch.setattr(m, "get_file", fail_download)
+    with pytest.raises(OSError, match="download failed"):
+        with fsspec.open_files(
+            ["/existing"],
+            mode="ab",
+            protocol=protocol,
+            fs=m,
+            cache_storage=str(tmp_path),
+        ):
+            pytest.fail("opened writer after a failed download")
+    assert m.cat_file("/existing") == b"original"
+    assert not list(tmp_path.glob("*.part"))
+
+
+@pytest.mark.parametrize("protocol", ["simplecache", "filecache"])
 @pytest.mark.parametrize("target_protocol", ["memory", "file"])
 @pytest.mark.parametrize("mode", ["ab", "a+b"])
 def test_cached_append_missing(tmp_path, protocol, target_protocol, mode):

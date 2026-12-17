@@ -657,6 +657,19 @@ class WholeFileCacheFileSystem(CachingFileSystem):
     def open_many(self, open_files, **kwargs):
         paths = [of.path for of in open_files]
         self._mkcache()
+        if "a" in open_files.mode:
+            # A cached copy can predate a previous append. Stage the current
+            # contents in the writable layer before opening any writers.
+            for path in paths:
+                fn = os.path.join(self.storage[-1], self._mapper(path))
+                with _tempfile(fn) as tmp:
+                    try:
+                        self.fs.get_file(path, tmp, callback=self.callback)
+                    except FileNotFoundError:
+                        # A deleted destination can still have a cached copy.
+                        with open(tmp, "wb"):
+                            pass
+
         if "r" not in open_files.mode:
             return [
                 LocalTempFile(

@@ -26,6 +26,9 @@ Enhancements
 
 Fixes
 
+- Preserve backend contents when appending through cached ``open_files`` writers,
+  including when a file is found in a read-only cache layer.
+
 - Honor encoding, error handling and newline options in cached batch text reads,
   closing earlier readers if opening the batch fails.
 
