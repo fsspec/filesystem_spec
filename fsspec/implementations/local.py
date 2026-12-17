@@ -12,7 +12,7 @@ from fsspec.compression import compr
 from fsspec.core import get_compression
 from fsspec.utils import isfilelike, stringify_path
 
-from ..spec import AbstractFileSystem
+from ..spec import AbstractFileSystem, _read_range
 
 logger = logging.getLogger("fsspec.local")
 
@@ -128,7 +128,7 @@ class LocalFileSystem(AbstractFileSystem):
         return result
 
     def lexists(self, path, **kwargs):
-        return osp.lexists(path)
+        return osp.lexists(self._strip_protocol(path))
 
     def cp_file(self, path1, path2, **kwargs):
         path1 = self._strip_protocol(path1)
@@ -152,13 +152,49 @@ class LocalFileSystem(AbstractFileSystem):
 
     def get_file(self, path1, path2, callback=None, **kwargs):
         if isfilelike(path2):
-            with open(path1, "rb") as f:
+            with open(self._strip_protocol(path1), "rb") as f:
                 shutil.copyfileobj(f, path2)
         else:
             return self.cp_file(path1, path2, **kwargs)
 
-    def put_file(self, path1, path2, callback=None, **kwargs):
+    def put_file(self, path1, path2, callback=None, mode="overwrite", **kwargs):
+        if mode == "create" and self.exists(path2):
+            raise FileExistsError(path2)
         return self.cp_file(path1, path2, **kwargs)
+
+    def cat_ranges(
+        self, paths, starts, ends, max_gap=None, on_error="return", **kwargs
+    ):
+        if not isinstance(paths, list):
+            raise TypeError
+        if not isinstance(starts, list):
+            starts = [starts] * len(paths)
+        if not isinstance(ends, list):
+            ends = [ends] * len(paths)
+        if len(starts) != len(paths) or len(ends) != len(paths):
+            raise ValueError
+        out = []
+        f = open_path = None
+        try:
+            for path, start, end in zip(paths, starts, ends):
+                try:
+                    # consecutive ranges of the same file share one open file
+                    if path != open_path:
+                        if f is not None:
+                            f.close()
+                            f = open_path = None
+                        f = self.open(path, "rb", **kwargs)
+                        open_path = path
+                    out.append(_read_range(f, 0 if start is None else start, end))
+                except Exception as e:
+                    if on_error == "return":
+                        out.append(e)
+                    else:
+                        raise
+        finally:
+            if f is not None:
+                f.close()
+        return out
 
     def mv(self, path1, path2, recursive: bool = True, **kwargs):
         """Move files/directories
@@ -200,7 +236,17 @@ class LocalFileSystem(AbstractFileSystem):
                     raise ValueError("Cannot delete directory, set recursive=True")
                 if osp.abspath(p) == os.getcwd():
                     raise ValueError("Cannot delete current working directory")
-                shutil.rmtree(p)
+                if maxdepth is None:
+                    shutil.rmtree(p)
+                else:
+                    # only delete down to maxdepth; a directory still holding
+                    # deeper files is kept
+                    paths = self.expand_path(p, recursive=True, maxdepth=maxdepth)
+                    for sub in reversed(paths):
+                        if not self.isdir(sub) or self.islink(sub):
+                            os.remove(sub)
+                        elif not os.listdir(sub):
+                            os.rmdir(sub)
             else:
                 os.remove(p)
 
@@ -228,13 +274,11 @@ class LocalFileSystem(AbstractFileSystem):
 
     def created(self, path):
         info = self.info(path=path)
-        return datetime.datetime.fromtimestamp(
-            info["created"], tz=datetime.timezone.utc
-        )
+        return datetime.datetime.fromtimestamp(info["created"], tz=datetime.UTC)
 
     def modified(self, path):
         info = self.info(path=path)
-        return datetime.datetime.fromtimestamp(info["mtime"], tz=datetime.timezone.utc)
+        return datetime.datetime.fromtimestamp(info["mtime"], tz=datetime.UTC)
 
     @classmethod
     def _parent(cls, path):
@@ -256,11 +300,15 @@ class LocalFileSystem(AbstractFileSystem):
     def _strip_protocol(cls, path):
         path = stringify_path(path)
         protos = (cls.protocol,) if isinstance(cls.protocol, str) else cls.protocol
-        prefixes = (protocol + sep for protocol in protos for sep in ("://", ":"))
-        for prefix in prefixes:
-            if path.startswith(prefix):
-                path = path.removeprefix(prefix)
-                break
+        for protocol in protos:
+            if path.startswith(protocol):
+                rest = path[len(protocol) :]
+                if rest.startswith("://"):
+                    path = rest[3:]
+                    break
+                if rest.startswith(":"):
+                    path = rest[1:]
+                    break
 
         path = make_path_posix(path)
         if os.sep != "/":
@@ -296,7 +344,7 @@ class LocalFileSystem(AbstractFileSystem):
         return True
 
     def chmod(self, path, mode):
-        path = stringify_path(path)
+        path = self._strip_protocol(path)
         return os.chmod(path, mode)
 
 
@@ -405,7 +453,7 @@ class LocalFileOpener(io.IOBase):
                 os.close(i)  # we want normal open and normal buffered file
                 self.temp = name
                 self.f = open(name, mode=self.mode)
-            if "w" not in self.mode:
+            if "r" in self.mode:
                 self.size = self.f.seek(0, 2)
                 self.f.seek(0)
                 self.f.size = self.size
@@ -446,6 +494,13 @@ class LocalFileOpener(io.IOBase):
             # be pending here. Windows also refuses to rename an open file.
             self.f.close()
         try:
+            # The temporary file replaces the target, so an existing file would
+            # otherwise lose its mode (a 0o600 file became 0o644); keep it, as
+            # a plain open() in write mode would.
+            mode = stat.S_IMODE(os.stat(self.path).st_mode)
+        except OSError:
+            mode = None
+        try:
             shutil.move(self.temp, self.path)
         except PermissionError as e:
             # shutil.move raises PermissionError if os.rename
@@ -457,14 +512,18 @@ class LocalFileOpener(io.IOBase):
         else:
             # If PermissionError is not raised, permissions can be set.
             try:
-                mask = 0o666
-                os.chmod(self.path, mask & ~get_umask(mask))
+                if mode is None:
+                    mask = 0o666
+                    mode = mask & ~get_umask(mask)
+                os.chmod(self.path, mode)
             except RuntimeError:
                 pass
 
     def discard(self):
         if self.autocommit:
             raise RuntimeError("Cannot discard if set to autocommit")
+        if not self.f.closed:
+            self.f.close()
         os.remove(self.temp)
 
     def readable(self) -> bool:
