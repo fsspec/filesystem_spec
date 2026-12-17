@@ -1344,6 +1344,99 @@ def test_delete_non_recursive_dir_fails(tmpdir):
     fs.rm(subdir, recursive=True)
 
 
+def test_rm_glob(tmpdir):
+    fs = LocalFileSystem(auto_mkdir=True)
+    root = make_path_posix(str(tmpdir))
+    for name in ["a/b/c.txt", "a/b/d.csv", "a/e.txt", "a/b/g/h.txt", "f.txt"]:
+        fs.pipe_file(f"{root}/{name}", b"x")
+
+    fs.rm(f"{root}/a/b/*.txt")
+    assert not fs.exists(f"{root}/a/b/c.txt")
+    assert fs.exists(f"{root}/a/b/d.csv")
+
+    fs.rm(f"{root}/a/**/*.txt")
+    assert sorted(fs.find(root)) == [f"{root}/a/b/d.csv", f"{root}/f.txt"]
+
+    with pytest.raises(ValueError, match="recursive=True"):
+        fs.rm(f"{root}/a/*")
+    fs.rm(f"{root}/a/*", recursive=True)
+    assert fs.ls(f"{root}/a", detail=False) == []
+    assert fs.exists(f"{root}/f.txt")
+
+    with pytest.raises(FileNotFoundError):
+        fs.rm(f"{root}/*.nothing")
+
+
+def test_rm_literal_name_with_glob_characters(tmpdir):
+    fs = LocalFileSystem()
+    root = make_path_posix(str(tmpdir))
+    fs.pipe_file(f"{root}/data[1].txt", b"x")
+    fs.pipe_file(f"{root}/data1.txt", b"x")
+
+    fs.rm(f"{root}/data[1].txt")
+    assert fs.ls(root, detail=False) == [f"{root}/data1.txt"]
+
+
+@pytest.mark.parametrize("patterns", [["*.txt", "a*"], ["a*", "*.txt"]])
+def test_rm_overlapping_globs(tmp_path, patterns):
+    fs = LocalFileSystem()
+    for name in ["a.txt", "b.txt", "keep.csv"]:
+        fs.pipe_file(str(tmp_path / name), b"x")
+    fs.rm([str(tmp_path / pattern) for pattern in patterns])
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["keep.csv"]
+
+
+def test_rm_glob_matches_inside_deleted_dir(tmpdir):
+    fs = LocalFileSystem(auto_mkdir=True)
+    root = make_path_posix(str(tmpdir))
+    for name in ["d/f.txt", "d/g.txt", "keep.csv"]:
+        fs.pipe_file(f"{root}/{name}", b"x")
+
+    # the first pattern removes d, so the matches of the second are gone
+    fs.rm([f"{root}/d*", f"{root}/d/*"], recursive=True)
+    assert fs.ls(root, detail=False) == [f"{root}/keep.csv"]
+
+
+def test_rm_glob_matching_directory_deletes_nothing(tmpdir):
+    fs = LocalFileSystem(auto_mkdir=True)
+    root = make_path_posix(str(tmpdir))
+    for name in ["a.txt", "b_dir/f.txt", "c.txt"]:
+        fs.pipe_file(f"{root}/{name}", b"x")
+    before = fs.find(root)
+
+    # the directory is found before any of the files is deleted
+    with pytest.raises(ValueError, match="recursive=True"):
+        fs.rm(f"{root}/*")
+    with pytest.raises(ValueError, match="recursive=True"):
+        fs.rm([f"{root}/a.txt", f"{root}/b_dir"])
+    assert fs.find(root) == before
+
+
+def test_rm_missing_path_deletes_nothing(tmpdir):
+    fs = LocalFileSystem()
+    root = make_path_posix(str(tmpdir))
+    fs.pipe_file(f"{root}/a.txt", b"x")
+
+    with pytest.raises(FileNotFoundError):
+        fs.rm([f"{root}/a.txt", f"{root}/missing.txt"])
+    assert fs.ls(root, detail=False) == [f"{root}/a.txt"]
+
+
+@pytest.mark.skipif(WIN, reason="symlinks may need extra rights on Windows")
+def test_rm_glob_symlinks(tmpdir):
+    fs = LocalFileSystem(auto_mkdir=True)
+    root = make_path_posix(str(tmpdir))
+    fs.pipe_file(f"{root}/target/f.txt", b"x")
+    os.makedirs(f"{root}/links")
+    os.symlink(f"{root}/target", f"{root}/links/to_dir")
+    os.symlink(f"{root}/missing", f"{root}/links/broken")
+
+    # only the links are removed, also without recursive=True
+    fs.rm(f"{root}/links/*")
+    assert os.listdir(f"{root}/links") == []
+    assert fs.exists(f"{root}/target/f.txt")
+
+
 def test_rm_recursive_maxdepth_keeps_deeper_files(tmpdir):
     fs = LocalFileSystem()
     src = make_path_posix(str(tmpdir / "src"))
