@@ -1438,49 +1438,73 @@ def test_cached_append_binary(protocol):
 
 @pytest.mark.parametrize("protocol", ["simplecache", "filecache"])
 @pytest.mark.parametrize(("mode", "suffix"), [("a", "suffix"), ("ab", b"suffix")])
-@pytest.mark.parametrize("initial", [None, b"prefix"])
 def test_cached_append_open_files_preserves_backend_content(
-    protocol, mode, suffix, initial, tmp_path
+    protocol, mode, suffix, tmp_path, m
 ):
-    fn = f"memory://append-open-files-{protocol}-{mode}-{tmp_path.name}"
-    if initial is not None:
-        with fsspec.open(fn, "wb") as f:
-            f.write(initial)
+    m.pipe_file("/existing", b"prefix")
+    paths = [f"{protocol}::memory://{name}" for name in ("existing", "new")]
+    with fsspec.open_files(
+        paths, mode=mode, **{protocol: {"cache_storage": str(tmp_path)}}
+    ) as handles:
+        for handle in handles:
+            handle.write(suffix)
 
-    files = fsspec.open_files(
-        [f"{protocol}::{fn}"],
-        mode=mode,
-        **{protocol: {"cache_storage": str(tmp_path)}},
-    )
-    with files as handles:
-        handles[0].write(suffix)
-
-    with fsspec.open(fn, "rb") as f:
-        assert f.read() == (initial or b"") + b"suffix"
+    assert m.cat_file("/existing") == b"prefixsuffix"
+    assert m.cat_file("/new") == b"suffix"
 
 
 @pytest.mark.parametrize("protocol", ["simplecache", "filecache"])
-def test_cached_append_open_files_uses_lower_cache_layer(protocol, tmp_path):
-    target = fsspec.filesystem("memory", skip_instance_cache=True)
-    path = "/append-lower-cache"
-    target.pipe_file(path, b"prefix")
-    cache1 = tmp_path / "cache1"
-    cache2 = tmp_path / "cache2"
+@pytest.mark.parametrize("layered", [False, True])
+def test_cached_append_open_files_refreshes_stale_copy(protocol, layered, tmp_path, m):
+    storage = str(tmp_path / "first")
+    cache = fsspec.filesystem(protocol, fs=m, cache_storage=storage)
+    m.pipe_file("/existing", b"old")
+    assert cache.cat("/existing") == b"old"
+    if layered:
+        storage = [storage, str(tmp_path / "second")]
 
-    first_cache = fsspec.filesystem(protocol, fs=target, cache_storage=str(cache1))
-    assert first_cache.cat(path) == b"prefix"
+    m.pipe_file("/existing", b"current")
+    for suffix in (b"1", b"2"):
+        with fsspec.open_files(
+            ["/existing"], mode="ab", protocol=protocol, fs=m, cache_storage=storage
+        ) as handles:
+            handles[0].write(suffix)
+    assert m.cat_file("/existing") == b"current12"
 
-    files = fsspec.open_files(
-        [path],
-        mode="ab",
-        protocol=protocol,
-        fs=target,
-        cache_storage=[str(cache1), str(cache2)],
-    )
-    with files as handles:
-        handles[0].write(b"suffix")
 
-    assert target.cat_file(path) == b"prefixsuffix"
+@pytest.mark.parametrize("protocol", ["simplecache", "filecache"])
+def test_cached_append_open_files_after_delete(protocol, tmp_path, m):
+    cache = fsspec.filesystem(protocol, fs=m, cache_storage=str(tmp_path))
+    m.pipe_file("/removed", b"old")
+    assert cache.cat("/removed") == b"old"
+    m.rm("/removed")
+    with fsspec.open_files(
+        ["/removed"], mode="ab", protocol=protocol, fs=m, cache_storage=str(tmp_path)
+    ) as handles:
+        handles[0].write(b"new")
+    assert m.cat_file("/removed") == b"new"
+
+
+@pytest.mark.parametrize("protocol", ["simplecache", "filecache"])
+def test_cached_append_open_files_failed_download(protocol, tmp_path, m, monkeypatch):
+    m.pipe_file("/existing", b"original")
+
+    def fail_download(path, local, **kwargs):
+        pathlib.Path(local).write_bytes(b"partial")
+        raise OSError("download failed")
+
+    monkeypatch.setattr(m, "get_file", fail_download)
+    with pytest.raises(OSError, match="download failed"):
+        with fsspec.open_files(
+            ["/existing"],
+            mode="ab",
+            protocol=protocol,
+            fs=m,
+            cache_storage=str(tmp_path),
+        ):
+            pytest.fail("opened writer after a failed download")
+    assert m.cat_file("/existing") == b"original"
+    assert not list(tmp_path.glob("*.part"))
 
 
 @pytest.mark.parametrize("protocol", ["simplecache", "filecache"])

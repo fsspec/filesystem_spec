@@ -11,7 +11,7 @@ import weakref
 from collections.abc import Callable
 from contextlib import ExitStack, contextmanager, suppress
 from hashlib import sha256
-from shutil import copyfile, rmtree
+from shutil import rmtree
 from typing import TYPE_CHECKING, Any, ClassVar
 
 from fsspec import filesystem
@@ -657,21 +657,18 @@ class WholeFileCacheFileSystem(CachingFileSystem):
     def open_many(self, open_files, **kwargs):
         paths = [of.path for of in open_files]
         self._mkcache()
-        if "a" in open_files.mode and "r" not in open_files.mode:
+        if "a" in open_files.mode:
+            # A cached copy can predate a previous append. Stage the current
+            # contents in the writable layer before opening any writers.
             for path in paths:
-                cached = self._check_file(path)
-                write_fn = os.path.join(self.storage[-1], self._mapper(path))
-                if cached:
-                    cached_fn = cached[-1] if isinstance(cached, tuple) else cached
-                    if os.path.abspath(cached_fn) != os.path.abspath(write_fn):
-                        os.makedirs(os.path.dirname(write_fn), exist_ok=True)
-                        with _tempfile(write_fn) as tmp:
-                            copyfile(cached_fn, tmp)
-                        if isinstance(cached, tuple):
-                            self._metadata.update_file(path, cached[0])
-                            self.save_cache()
-                elif self.fs.exists(path):
-                    self._get_cached_file_before_open(path, **kwargs)
+                fn = os.path.join(self.storage[-1], self._mapper(path))
+                with _tempfile(fn) as tmp:
+                    try:
+                        self.fs.get_file(path, tmp, callback=self.callback)
+                    except FileNotFoundError:
+                        # A deleted destination can still have a cached copy.
+                        with open(tmp, "wb"):
+                            pass
 
         if "r" not in open_files.mode:
             return [
