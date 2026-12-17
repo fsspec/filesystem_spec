@@ -1422,6 +1422,21 @@ def test_rm_missing_path_deletes_nothing(tmpdir):
     assert fs.ls(root, detail=False) == [f"{root}/a.txt"]
 
 
+@pytest.mark.skipif(WIN, reason="symlinks may need extra rights on Windows")
+def test_rm_glob_symlinks(tmpdir):
+    fs = LocalFileSystem(auto_mkdir=True)
+    root = make_path_posix(str(tmpdir))
+    fs.pipe_file(f"{root}/target/f.txt", b"x")
+    os.makedirs(f"{root}/links")
+    os.symlink(f"{root}/target", f"{root}/links/to_dir")
+    os.symlink(f"{root}/missing", f"{root}/links/broken")
+
+    # only the links are removed, also without recursive=True
+    fs.rm(f"{root}/links/*")
+    assert os.listdir(f"{root}/links") == []
+    assert fs.exists(f"{root}/target/f.txt")
+
+
 def test_rm_recursive_maxdepth_keeps_deeper_files(tmpdir):
     fs = LocalFileSystem()
     src = make_path_posix(str(tmpdir / "src"))

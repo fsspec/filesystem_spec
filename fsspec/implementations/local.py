@@ -230,38 +230,39 @@ class LocalFileSystem(AbstractFileSystem):
         if not isinstance(path, list):
             path = [path]
 
-        # path -> whether it came from a glob match; a dict keeps the order
-        # and drops paths matched by more than one pattern
+        # path -> (is a directory, came from a glob); a dict keeps the order and
+        # drops paths matched by more than one pattern. Each path is looked up
+        # only once, and everything is checked before anything is deleted.
         paths = {}
         for p in path:
             p = self._strip_protocol(p)
             # Expand glob patterns like AbstractFileSystem.rm does, but keep a
             # path that exists as written, so names with "*", "?" or "[" work.
             if has_magic(p) and not osp.lexists(p):
-                matches = self.glob(p)
+                matches = self.glob(p, detail=True)
                 if not matches:
                     raise FileNotFoundError(p)
                 # delete files inside a matched directory before the directory
                 for m in sorted(matches, reverse=True):
-                    paths.setdefault(m, True)
-            else:
-                paths.setdefault(p, False)
+                    info = matches[m]
+                    isdir = info["type"] == "directory" and not info["islink"]
+                    paths.setdefault(m, (isdir, True))
+            elif p not in paths:
+                # raises FileNotFoundError if p is missing
+                paths[p] = (stat.S_ISDIR(os.lstat(p).st_mode), False)
 
-        # check everything first, so that nothing is deleted when this fails
-        for p, from_glob in paths.items():
-            if not from_glob:
-                os.lstat(p)  # raises FileNotFoundError if p is missing
-            if self.isdir(p) and not self.islink(p):
+        for p, (isdir, _) in paths.items():
+            if isdir:
                 if not recursive:
                     raise ValueError("Cannot delete directory, set recursive=True")
                 if osp.abspath(p) == os.getcwd():
                     raise ValueError("Cannot delete current working directory")
 
-        for p, from_glob in paths.items():
-            if from_glob and not osp.lexists(p):
-                # already removed together with a matched parent directory
-                continue
-            if self.isdir(p) and not self.islink(p):
+        for p, (isdir, from_glob) in paths.items():
+            if isdir:
+                if from_glob and not osp.lexists(p):
+                    # already removed together with a matched parent directory
+                    continue
                 if maxdepth is None:
                     shutil.rmtree(p)
                 else:
@@ -274,7 +275,12 @@ class LocalFileSystem(AbstractFileSystem):
                         elif not os.listdir(sub):
                             os.rmdir(sub)
             else:
-                os.remove(p)
+                try:
+                    os.remove(p)
+                except FileNotFoundError:
+                    # a glob match may be gone with a matched parent directory
+                    if not from_glob:
+                        raise
 
     def unstrip_protocol(self, name):
         protocol = self.protocol if isinstance(self.protocol, str) else self.protocol[0]
