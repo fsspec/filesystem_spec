@@ -1,4 +1,5 @@
 import asyncio
+import gc
 import json
 import os
 import pathlib
@@ -2464,6 +2465,190 @@ def test_write_transaction_failed_upload_ends_transaction(
     with fs.transaction:
         fs.pipe("/next-transaction", b"committed")
     assert m.cat("/next-transaction") == b"committed"
+
+
+@pytest.mark.parametrize("protocol", ["simplecache", "filecache"])
+def test_exclusive_open_checks_backend(protocol, tmp_path, m):
+    m.pipe_file("/existing", b"original")
+    fs = fsspec.filesystem(protocol, fs=m, cache_storage=str(tmp_path))
+
+    with pytest.raises(FileExistsError):
+        with fs.open("/existing", "xb") as f:
+            f.write(b"replacement")
+    assert m.cat_file("/existing") == b"original"
+
+    with fs.open("/new", "xb") as f:
+        f.write(b"created")
+    assert m.cat_file("/new") == b"created"
+
+
+@pytest.mark.parametrize("protocol", ["simplecache", "filecache"])
+def test_exclusive_open_many_checks_before_staging(protocol, tmp_path, m):
+    m.pipe_file("/existing", b"original")
+    files = fsspec.open_files(
+        [f"{protocol}::memory://new", f"{protocol}::memory://existing"],
+        "xb",
+        **{protocol: {"cache_storage": str(tmp_path)}},
+    )
+    with pytest.raises(FileExistsError):
+        with files:
+            pass
+    assert m.cat_file("/existing") == b"original"
+    assert not m.exists("/new")
+    assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize("protocol", ["simplecache", "filecache"])
+@pytest.mark.parametrize("batched", [False, True])
+@pytest.mark.parametrize("mode", ["xb", "x+b"])
+def test_exclusive_open_recreates_after_remote_delete(
+    protocol, batched, mode, tmp_path, m
+):
+    m.pipe_file("/recreated", b"old longer payload")
+    fs = fsspec.filesystem(protocol, fs=m, cache_storage=str(tmp_path))
+    with fs.open("/recreated", "rb") as f:
+        assert f.read() == b"old longer payload"
+    m.rm("/recreated")
+
+    if batched:
+        files = fsspec.open_files(
+            [f"{protocol}::memory://recreated"],
+            mode,
+            **{protocol: {"cache_storage": str(tmp_path)}},
+        )
+        with files as handles:
+            handles[0].write(b"new")
+    else:
+        with fs.open("/recreated", mode) as f:
+            f.write(b"new")
+
+    assert m.cat_file("/recreated") == b"new"
+
+
+@pytest.mark.parametrize("protocol", ["simplecache", "filecache"])
+def test_exclusive_open_rejects_active_writer_and_duplicate_batch(
+    protocol, tmp_path, m
+):
+    fs = fsspec.filesystem(protocol, fs=m, cache_storage=str(tmp_path))
+    active = fs.open("/exclusive", "xb")
+    active.write(b"first")
+
+    with pytest.raises(FileExistsError):
+        fs.open("/exclusive", "xb")
+    active.discard()
+
+    files = fsspec.open_files(
+        [
+            f"{protocol}::memory://duplicate",
+            f"{protocol}::memory://duplicate",
+        ],
+        "xb",
+        **{protocol: {"cache_storage": str(tmp_path)}},
+    )
+    with pytest.raises(FileExistsError):
+        with files:
+            pass
+    assert not m.exists("/exclusive")
+    assert not m.exists("/duplicate")
+    assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize("protocol", ["simplecache", "filecache"])
+def test_exclusive_open_releases_lock_after_upload_retry(
+    protocol, tmp_path, m, monkeypatch
+):
+    fs = fsspec.filesystem(protocol, fs=m, cache_storage=str(tmp_path))
+    path = "/retry"
+    staged = fs.open(path, "xb")
+    staged.write(b"retry")
+    put = fs.fs.put
+    attempts = 0
+
+    def fail_once(sources, targets, **kwargs):
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise OSError("temporary upload failure")
+        return put(sources, targets, **kwargs)
+
+    monkeypatch.setattr(fs.fs, "put", fail_once)
+    with pytest.raises(OSError, match="temporary upload failure"):
+        staged.close()
+
+    with fs.open(path, "xb") as f:
+        f.write(b"retry")
+    assert m.cat_file(path) == b"retry"
+    m.rm(path)
+
+    with fs.open(path, "xb") as f:
+        f.write(b"new writer")
+    assert m.cat_file(path) == b"new writer"
+
+
+@pytest.mark.parametrize("protocol", ["simplecache", "filecache"])
+def test_exclusive_open_releases_lock_after_transaction(protocol, tmp_path, m):
+    fs = fsspec.filesystem(protocol, fs=m, cache_storage=str(tmp_path))
+    path = "/transaction"
+
+    with fs.transaction:
+        with fs.open(path, "xb") as f:
+            f.write(b"first")
+    assert m.cat_file(path) == b"first"
+
+    m.rm(path)
+    with fs.open(path, "xb") as f:
+        f.write(b"second")
+    assert m.cat_file(path) == b"second"
+
+
+@pytest.mark.parametrize("protocol", ["simplecache", "filecache"])
+def test_exclusive_open_retries_after_partial_batch_upload(
+    protocol, tmp_path, m, monkeypatch
+):
+    files = fsspec.open_files(
+        [f"{protocol}::memory://first", f"{protocol}::memory://second"],
+        "xb",
+        **{protocol: {"cache_storage": str(tmp_path)}},
+    )
+    fs = files.fs
+    put = fs.fs.put
+
+    def partial_failure(sources, targets, **kwargs):
+        put(sources[:1], targets[:1], **kwargs)
+        raise OSError("controlled batch upload failure")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(fs.fs, "put", partial_failure)
+        with pytest.raises(OSError, match="controlled batch upload failure"):
+            with files as handles:
+                handles[0].write(b"first")
+                handles[0].flush()
+                handles[1].write(b"unfinished")
+
+    assert m.cat_file("/first") == b"first"
+    assert not m.exists("/second")
+    assert all(f.closed for f in handles)
+    assert (tmp_path / fs._mapper("/second")).read_bytes() == b"unfinished"
+    with fs.open("/second", "xb") as f:
+        f.write(b"retry")
+    assert m.cat_file("/second") == b"retry"
+    assert all(f.closed for f in handles)
+
+
+@pytest.mark.parametrize("protocol", ["simplecache", "filecache"])
+def test_exclusive_open_releases_reservation_when_writer_is_abandoned(
+    protocol, tmp_path, m
+):
+    fs = fsspec.filesystem(protocol, fs=m, cache_storage=str(tmp_path))
+    staged = fs.open("/abandoned", "xb")
+    staged.write(b"not committed")
+    del staged
+    gc.collect()
+
+    assert not m.exists("/abandoned")
+    with fs.open("/abandoned", "xb") as f:
+        f.write(b"replacement")
+    assert m.cat_file("/abandoned") == b"replacement"
 
 
 def test_simplecache_pipe_file_create_mode(tmp_path):

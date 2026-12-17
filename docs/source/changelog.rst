@@ -26,6 +26,13 @@ Enhancements
 
 Fixes
 
+- Reuse stale local cache files for exclusive opens after the backend file has
+  been removed, while preserving active-writer exclusivity. Release reservations
+  for abandoned writers and after failed batch uploads.
+
+- Check for existing backend files before opening ``simplecache`` or
+  ``filecache`` paths in exclusive creation mode (#2632).
+
 - Honor encoding, error handling and newline options in cached batch text reads,
   closing earlier readers if opening the batch fails.
 
