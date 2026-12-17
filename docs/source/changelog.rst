@@ -26,6 +26,9 @@ Enhancements
 
 Fixes
 
+- Reject compressed batch opens through ``simplecache`` and ``filecache``
+  before cache staging because batches bypass per-file compression wrappers.
+
 - Honor encoding, error handling and newline options in cached batch text reads,
   closing earlier readers if opening the batch fails.
 
