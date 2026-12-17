@@ -1,5 +1,6 @@
 import pickle
 import string
+import time
 
 import pytest
 
@@ -15,7 +16,7 @@ from fsspec.caching import (
 )
 from fsspec.implementations.cached import WholeFileCacheFileSystem
 from fsspec.implementations.memory import MemoryFileSystem
-from fsspec.spec import AbstractBufferedFile
+from fsspec.spec import AbstractBufferedFile, AbstractFileSystem
 
 
 def test_cache_getitem(Cache_imp):
@@ -24,6 +25,21 @@ def test_cache_getitem(Cache_imp):
     assert cacher._fetch(None, 4) == b"abcd"
     assert cacher._fetch(2, 4) == b"cd"
     assert cacher._fetch(0, None) == string.ascii_letters.encode()
+
+
+@pytest.mark.parametrize("strict", [False, True])
+@pytest.mark.parametrize(
+    "parts",
+    [{}, {(0, 10): b"0123456789"}, {(5, 10): b"56789", (0, 5): b"01234"}],
+)
+def test_known_parts_preserve_input(parts, strict):
+    parts = parts.copy()
+    expected = parts.copy()
+    cache = caches["parts"](None, None, 10, parts, strict=strict)
+    assert parts == expected
+    assert cache.data is not parts
+    if parts:
+        assert cache._fetch(0, 10) == b"0123456789"
 
 
 def test_block_cache_lru():
@@ -84,7 +100,11 @@ def test_block_cache_final_range(cache_cls, size):
     cache = cache_cls(4, fetch, len(data))
     try:
         assert cache._fetch(0, None) == data
-        expected = [(start, min(start + 4, size)) for start in range(0, size, 4)]
+        if cache_cls is BlockCache:
+            # a run of missing blocks is fetched in one request
+            expected = [(0, size)]
+        else:
+            expected = [(start, min(start + 4, size)) for start in range(0, size, 4)]
         assert requests == expected
         assert cache.total_requested_bytes == size
         assert cache._fetch(size - 1, size) == data[-1:]
@@ -129,6 +149,36 @@ def test_background_block_cache_read_ending_on_block_boundary():
         assert cache.cache_info().misses == 1
         assert cache._fetch(block_size, 2 * block_size) == b"efgh"
         assert cache._fetch(2, 2 * block_size) == b"cdefgh"
+    finally:
+        cache.close()
+
+
+def test_background_block_cache_no_prefetch_past_the_last_block():
+    block_size = 4
+    letters = string.ascii_letters.encode()
+    cache = BackgroundBlockCache(block_size, letters_fetcher, len(letters), maxblocks=4)
+    try:
+        # reading the last block must not prefetch the block after it: blocks are
+        # numbered 0..nblocks-1, so there is no such block to fetch
+        assert (
+            cache._fetch(len(letters) - block_size, len(letters))
+            == letters[-block_size:]
+        )
+        time.sleep(0.1)
+
+        # a later read joins the prefetch, which is where an entry for a block
+        # that does not exist would otherwise land in the LRU
+        cache._fetch(0, block_size)
+        time.sleep(0.1)
+
+        # the LRU keys are the lru_cache argument tuples; the block number is
+        # the first element, the content the value
+        cached = {
+            key[0]: value for key, value in cache._fetch_block_cached._cache.items()
+        }
+        assert cached, "no blocks were cached"
+        assert all(block < cache.nblocks for block in cached), sorted(cached)
+        assert b"" not in cached.values(), sorted(cached)
     finally:
         cache.close()
 
@@ -423,6 +473,108 @@ def test_mmap_cache_http_reader_recreates_location(server, tmp_path):
 
 
 @pytest.mark.parametrize("use_multi_fetcher", [False, True])
+@pytest.mark.parametrize(
+    "size, start, end, cached_byte, expected_ranges",
+    [
+        (12, None, 4, None, [(0, 4)]),
+        (12, 4, 8, None, [(4, 8)]),
+        (8, 0, None, None, [(0, 8)]),
+        (8, 0, 8, None, [(0, 8)]),
+        (8, 0, 100, None, [(0, 8)]),
+        (8, 0, None, 6, [(0, 4)]),
+        (8, 0, 8, 6, [(0, 4)]),
+        (8, 0, 100, 6, [(0, 4)]),
+        (10, 0, None, None, [(0, 10)]),
+        (10, 0, 10, None, [(0, 10)]),
+        (10, 0, 100, None, [(0, 10)]),
+        (10, 0, None, 8, [(0, 8)]),
+        (10, 0, 10, 8, [(0, 8)]),
+        (10, 0, 100, 8, [(0, 8)]),
+        (12, 0, 100, 4, [(0, 4), (8, 12)]),
+        (0, None, None, None, []),
+        (10, 10, 100, None, []),
+        (10, 11, 12, None, []),
+        (10, 4, 4, None, []),
+    ],
+)
+def test_mmap_cache_read_bounds(
+    use_multi_fetcher, size, start, end, cached_byte, expected_ranges
+):
+    data = bytes(range(size))
+    calls = []
+
+    def fetcher(start, end):
+        # Backends must not receive empty or inverted byte ranges at EOF.
+        assert 0 <= start < end <= size
+        calls.append((start, end))
+        return data[start:end]
+
+    def multi_fetcher(ranges):
+        return [fetcher(start, end) for start, end in ranges]
+
+    cache = MMapCache(
+        4, fetcher, size, multi_fetcher=multi_fetcher if use_multi_fetcher else None
+    )
+    try:
+        expected_blocks = set()
+        if cached_byte is not None:
+            assert (
+                cache._fetch(cached_byte, cached_byte + 1)
+                == data[cached_byte : cached_byte + 1]
+            )
+            expected_blocks.add(cached_byte // 4)
+            calls.clear()
+        cache._reset_stats()
+
+        assert cache._fetch(start, end) == data[start:end]
+        assert calls == expected_ranges
+        for range_start, range_end in expected_ranges:
+            expected_blocks.update(range(range_start // 4, (range_end - 1) // 4 + 1))
+        assert cache.blocks == expected_blocks
+        expected_misses = len(expected_blocks) - (cached_byte is not None)
+        assert cache.miss_count == expected_misses
+        expected_bytes = sum(stop - begin for begin, stop in expected_ranges)
+        assert cache.total_requested_bytes == expected_bytes
+
+        # A repeated request must be served entirely from the same cached blocks.
+        calls.clear()
+        assert cache._fetch(start, end) == data[start:end]
+        assert calls == []
+        assert cache.miss_count == expected_misses
+        assert cache.total_requested_bytes == expected_bytes
+    finally:
+        if size:
+            cache.cache.close()
+
+
+@pytest.mark.parametrize("size", [8, 10])
+@pytest.mark.parametrize("length", [-1, 100])
+def test_mmap_cache_buffered_read_to_eof(size, length):
+    from fsspec.spec import AbstractBufferedFile
+
+    data = bytes(range(size))
+
+    class TestFile(AbstractBufferedFile):
+        def _fetch_range(self, start, end):
+            assert 0 <= start < end <= size
+            return data[start:end]
+
+    with TestFile(
+        None, "test", mode="rb", cache_type="mmap", block_size=4, size=size
+    ) as f:
+        cache = f.cache
+        try:
+            f.seek(size - 2)
+            assert f.read(1) == data[-2:-1]
+            f.seek(0)
+            assert f.read(length) == data
+            assert f.tell() == size
+            assert f.read(1) == b""
+        finally:
+            cache.cache.close()
+
+
+@pytest.mark.parametrize("use_multi_fetcher", [False, True])
 @pytest.mark.parametrize("failed_start", [0, 8])
 @pytest.mark.parametrize("short_read", [False, True])
 def test_mmap_cache_retries_failed_ranges(use_multi_fetcher, failed_start, short_read):
@@ -708,3 +860,243 @@ def test_adaptive_cache_fallback_without_loop():
 
     assert cache._fetch(0, 10) == data[0:10]
     assert cache._fetch(10, 17) == data[10:17]
+
+
+def _counting_fetcher(calls):
+    def fetcher(start, end):
+        calls.append((start, end))
+        return string.ascii_letters.encode()[start:end]
+
+    return fetcher
+
+
+def test_block_cache_coalesces_contiguous_misses():
+    calls = []
+    cache = BlockCache(
+        4, _counting_fetcher(calls), len(string.ascii_letters), maxblocks=32
+    )
+
+    # A synchronous fetcher receives one range for eight blocks.
+    assert cache._fetch(0, 32) == string.ascii_letters[:32].encode()
+    assert calls == [(0, 32)]
+    assert cache.cache_info().misses == 8
+    assert cache.miss_count == 8
+    assert cache.total_requested_bytes == 32
+
+
+def test_block_cache_only_fetches_the_blocks_it_is_missing():
+    calls = []
+    cache = BlockCache(
+        4, _counting_fetcher(calls), len(string.ascii_letters), maxblocks=32
+    )
+    cache._fetch(8, 12)  # block 2
+    cache._fetch(20, 24)  # block 5
+    calls.clear()
+
+    # blocks 0-6, with 2 and 5 already held: only the gaps are fetched
+    assert cache._fetch(0, 28) == string.ascii_letters[:28].encode()
+    assert calls == [(0, 8), (12, 20), (24, 28)]
+
+
+def _counting_multi_fetcher(calls):
+    def multi_fetcher(ranges):
+        calls.append(list(ranges))
+        return [string.ascii_letters.encode()[start:end] for start, end in ranges]
+
+    return multi_fetcher
+
+
+@pytest.mark.parametrize("batched", [False, True])
+def test_block_cache_run_is_capped_at_maxblocks(batched):
+    calls, multi_calls = [], []
+    cache = BlockCache(
+        4,
+        _counting_fetcher(calls),
+        len(string.ascii_letters),
+        maxblocks=2,
+        multi_fetcher=_counting_multi_fetcher(multi_calls) if batched else None,
+    )
+
+    # A run, and a multi_fetcher batch, never spans more blocks than the cache holds.
+    assert cache._fetch(0, 24) == string.ascii_letters[:24].encode()
+    if batched:
+        assert multi_calls == [[(0, 8)], [(8, 16)], [(16, 24)]]
+        assert calls == []
+    else:
+        assert calls == [(0, 8), (8, 16), (16, 24)]
+    assert cache.cache_info().misses == 6
+    assert cache.miss_count == 6
+
+
+def test_block_cache_run_stops_at_the_end_of_the_file():
+    calls = []
+    size = len(string.ascii_letters)
+    cache = BlockCache(4, _counting_fetcher(calls), size, maxblocks=32)
+
+    assert cache._fetch(0, size + 100) == string.ascii_letters.encode()
+    assert calls == [(0, size)]
+
+
+def test_block_cache_sends_runs_of_missing_blocks_to_multi_fetcher():
+    calls, multi_calls = [], []
+    data = string.ascii_letters.encode()
+    cache = BlockCache(
+        4,
+        _counting_fetcher(calls),
+        len(data),
+        multi_fetcher=_counting_multi_fetcher(multi_calls),
+    )
+    cache._fetch(8, 12)  # block 2, read on its own
+    cache._fetch(20, 24)  # block 5
+
+    # blocks 0-6, with 2 and 5 already held: the three gaps go out in one call
+    assert cache._fetch(0, 28) == data[:28]
+    assert multi_calls == [[(0, 8), (12, 20), (24, 28)]]
+    assert calls == [(8, 12), (20, 24)]  # only the single-block reads above
+    assert cache.miss_count == 7
+    assert cache.total_requested_bytes == 28
+
+
+class _RecordingFile(AbstractBufferedFile):
+    def __init__(self, *args, **kwargs):
+        self.fetches = []
+        super().__init__(*args, **kwargs)
+
+    def _fetch_range(self, start, end):
+        self.fetches.append((start, end))
+        return string.ascii_letters.encode()[start:end]
+
+
+def test_buffered_file_blockcache_on_async_fs_uses_cat_ranges():
+    from fsspec.asyn import AsyncFileSystem
+
+    data = string.ascii_letters.encode()
+    cat_file_calls = []
+
+    class RangeAsyncFS(AsyncFileSystem):
+        async def _cat_file(self, path, start=None, end=None, **kwargs):
+            assert path == "path"
+            cat_file_calls.append((start, end))
+            return data[start:end]
+
+    fs = RangeAsyncFS(skip_instance_cache=True)
+    f = _RecordingFile(
+        fs, "path", cache_type="blockcache", block_size=4, size=len(data)
+    )
+    f.cache._fetch(8, 12)  # block 2, a single block read through _fetch_range
+    assert f.fetches == [(8, 12)]
+
+    # blocks 0-4 with 2 held: two runs, sent together through fs.cat_ranges
+    assert f.read(20) == data[:20]
+    assert sorted(cat_file_calls) == [(0, 8), (12, 20)]
+    assert f.fetches == [(8, 12)]
+
+
+def test_buffered_file_blockcache_on_sync_fs_with_default_cat_ranges():
+    data = string.ascii_letters.encode()
+
+    class SyncFS(AbstractFileSystem):
+        def cat_file(self, *args, **kwargs):
+            raise AssertionError("the default cat_ranges should not be used")
+
+    fs = SyncFS(skip_instance_cache=True)
+    f = _RecordingFile(
+        fs, "path", cache_type="blockcache", block_size=4, size=len(data)
+    )
+    assert f.cache.multi_fetcher is None
+
+    # one _fetch_range call on the open file for the whole run of blocks
+    assert f.read(16) == data[:16]
+    assert f.fetches == [(0, 16)]
+
+
+def test_buffered_file_blockcache_on_sync_fs_with_own_cat_ranges():
+    data = string.ascii_letters.encode()
+    cat_ranges_calls = []
+
+    class SyncFS(AbstractFileSystem):
+        def cat_ranges(self, paths, starts, ends, on_error="return", **kwargs):
+            assert paths == ["path"] * len(starts)
+            assert on_error == "raise"
+            cat_ranges_calls.append(list(zip(starts, ends)))
+            return [data[s:e] for s, e in zip(starts, ends)]
+
+    fs = SyncFS(skip_instance_cache=True)
+    f = _RecordingFile(
+        fs, "path", cache_type="blockcache", block_size=4, size=len(data)
+    )
+    assert f.read(16) == data[:16]
+    assert cat_ranges_calls == [[(0, 16)]]
+    assert f.fetches == []
+
+
+def test_buffered_file_blockcache_keeps_caller_multi_fetcher():
+    data = string.ascii_letters.encode()
+    multi_calls = []
+
+    class SyncFS(AbstractFileSystem):
+        def cat_ranges(self, *args, **kwargs):
+            raise AssertionError("the caller's multi_fetcher should be used")
+
+    fs = SyncFS(skip_instance_cache=True)
+    multi_fetcher = _counting_multi_fetcher(multi_calls)
+    f = _RecordingFile(
+        fs,
+        "path",
+        cache_type="blockcache",
+        block_size=4,
+        size=len(data),
+        cache_options={"multi_fetcher": multi_fetcher},
+    )
+    assert f.cache.multi_fetcher is multi_fetcher
+    assert f.read(16) == data[:16]
+    assert multi_calls == [[(0, 16)]]
+    assert f.fetches == []
+
+
+@pytest.mark.parametrize("size", [0, 3, 8])
+@pytest.mark.parametrize("warm", [False, True])
+def test_first_cache_eof_does_not_fetch(size, warm):
+    data = b"abcdefgh"[:size]
+    requests = []
+
+    def fetch(start, end):
+        requests.append((start, end))
+        return data[start:end]
+
+    cache = FirstChunkCache(4, fetch, size)
+    if warm and size:
+        assert cache._fetch(0, size) == data
+    before = requests.copy()
+    counts = (cache.hit_count, cache.miss_count, cache.total_requested_bytes)
+    for end in (None, size, size + 1, size + 10):
+        assert cache._fetch(size, end) == b""
+    assert requests == before
+    assert (cache.hit_count, cache.miss_count, cache.total_requested_bytes) == counts
+
+
+def test_first_cache_buffered_gzip_eof():
+    import gzip
+
+    payload = b"example user data\n" * 100
+    compressed = gzip.compress(payload)
+    fs = MemoryFileSystem()
+    fs.pipe("/first-cache-eof.gz", compressed)
+    with AbstractBufferedFile(
+        fs, "/first-cache-eof.gz", block_size=16, cache_type="first"
+    ) as f:
+        requests = []
+        fetch = f.cache.fetcher
+
+        def tracked_fetch(start, end):
+            requests.append((start, end))
+            return fetch(start, end)
+
+        f.cache.fetcher = tracked_fetch
+        with gzip.GzipFile(fileobj=f) as z:
+            assert z.read() == payload
+        assert all(start < end for start, end in requests)
+        before = requests.copy()
+        assert f.read(1) == b""
+        assert f.read(10) == b""
+        assert requests == before

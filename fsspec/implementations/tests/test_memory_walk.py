@@ -3,6 +3,7 @@
 import copy
 import weakref
 from datetime import UTC, datetime
+from threading import Event, Thread
 from types import MethodType
 
 import pytest
@@ -469,6 +470,9 @@ def test_walk_container_class_property(container):
             def __getitem__(self, key):
                 return self.values[key]
 
+            def get(self, key, default=None):
+                return self.values.get(key, default)
+
             @property
             def __class__(self):
                 calls.append("class property read")
@@ -639,5 +643,163 @@ def test_walk_filesystem_instance_namespace(after):
             if pos == after:
                 replace()
         return out, calls
+
+    assert run(MemoryFileSystem) == run(GenericMemory)
+
+
+@pytest.mark.parametrize("detail", [False, True])
+@pytest.mark.parametrize("topdown", [False, True])
+@pytest.mark.parametrize("global_store", [False, True])
+@pytest.mark.parametrize("on_error", ["omit", "raise", "callback"])
+def test_walk_deletion_during_indexed_listing(detail, topdown, global_store, on_error):
+    def run(cls):
+        fs = cls(global_store=global_store, skip_instance_cache=True)
+        populate(fs)
+        entered, deleted = Event(), Event()
+        errors, thread_errors = [], []
+        victim = "/tree/d079/b"
+        other = MemoryFileSystem(skip_instance_cache=True) if global_store else fs
+
+        class PausingFile:
+            created = datetime(2020, 1, 1, tzinfo=UTC)
+
+            @property
+            def size(self):
+                entered.set()
+                assert deleted.wait(5), "deletion thread did not finish"
+                return 1
+
+        fs.store["/tree/d079/a"] = PausingFile()
+        fs.store[victim] = MemoryFile(data=b"b")
+
+        def remove():
+            try:
+                assert entered.wait(5), "walk did not reach the controlled file"
+                del other.store[victim]
+            except BaseException as exc:
+                thread_errors.append(exc)
+            finally:
+                deleted.set()
+
+        worker = Thread(target=remove)
+        worker.start()
+        try:
+            rows = list(
+                fs.walk(
+                    "/tree",
+                    detail=detail,
+                    topdown=topdown,
+                    on_error=errors.append if on_error == "callback" else on_error,
+                )
+            )
+            assert not errors
+            row = next(row for row in rows if row[0] == "/tree/d079")
+            assert list(row[2]) == ["file", "a"]
+            return rows
+        finally:
+            worker.join(6)
+            assert not worker.is_alive()
+            assert not thread_errors
+            fs.store.clear()
+            fs.pseudo_dirs[:] = [""]
+
+    assert run(MemoryFileSystem) == run(GenericMemory)
+
+
+@pytest.mark.parametrize("kind", ["mro", "instance", "descriptor", "class"])
+@pytest.mark.parametrize("after", [None, 0, 35])
+@pytest.mark.parametrize("mode", ["normal", "omit", "callback", "raise", "depth"])
+@pytest.mark.parametrize("detail", [False, True])
+@pytest.mark.parametrize("topdown", [False, True])
+def test_walk_custom_get_protocol(kind, after, mode, detail, topdown):
+    def run(cls):
+        fs = cls(global_store=False, skip_instance_cache=True)
+        populate(fs)
+        calls, errors, rows = [], [], []
+
+        def get(key, default=None):
+            calls.append(key)
+            if mode in ("omit", "callback", "raise") and key.startswith("/tree/d079"):
+                raise PermissionError("custom get denied")
+            return dict.get(store, key, default)
+
+        class Parent(dict):
+            def get(self, key, default=None):
+                return get(key, default)
+
+        class Inherited(Parent):
+            pass
+
+        class Descriptor:
+            def __get__(self, instance, owner):
+                calls.append("get descriptor")
+                return get
+
+        class Described(dict):
+            get = Descriptor()
+
+        class Plain(dict):
+            pass
+
+        store = Plain(fs.store)
+        fs.store = store
+
+        def install():
+            nonlocal store
+            if kind == "instance":
+                store.get = get
+            elif kind == "class":
+                Plain.get = lambda self, key, default=None: get(key, default)
+            else:
+                store = (Inherited if kind == "mro" else Described)(store)
+                fs.store = store
+
+        if after is None:
+            install()
+        try:
+            for pos, row in enumerate(
+                fs.walk(
+                    "/tree",
+                    detail=detail,
+                    topdown=topdown,
+                    maxdepth=0 if mode == "depth" else None,
+                    on_error=errors.append
+                    if mode == "callback"
+                    else "raise"
+                    if mode == "raise"
+                    else "omit",
+                )
+            ):
+                rows.append(copy.deepcopy(row))
+                if pos == after:
+                    install()
+        except (PermissionError, ValueError) as exc:
+            result = (type(exc).__name__, str(exc))
+        else:
+            result = None
+        if mode == "depth":
+            assert result == ("ValueError", "maxdepth must be at least 1")
+            assert calls == []
+        return rows, calls, [(type(e).__name__, str(e)) for e in errors], result
+
+    assert run(MemoryFileSystem) == run(GenericMemory)
+
+
+def test_walk_container_instance_namespace_descriptor():
+    def run(cls):
+        fs = cls(global_store=False, skip_instance_cache=True)
+        populate(fs)
+        calls = []
+
+        class Store(dict):
+            @property
+            def __dict__(self):
+                calls.append("namespace getter")
+                raise AssertionError("walk must not resolve the container namespace")
+
+        fs.store = Store(fs.store)
+        result = list(fs.walk("/tree", detail=True))
+        assert calls == []
+        return result
 
     assert run(MemoryFileSystem) == run(GenericMemory)

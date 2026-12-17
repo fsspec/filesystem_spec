@@ -6,6 +6,7 @@ import os
 import os.path
 import pickle
 import posixpath
+import stat
 import sys
 import tempfile
 from contextlib import contextmanager
@@ -173,6 +174,40 @@ def test_cats():
             ).values()
         )
         assert out == {b"a,b\n1,2\n"[1:-1], b"a,b\n3,4\n"[1:-1]}
+
+
+def test_cat_ranges(tmpdir):
+    fs = fsspec.filesystem("file")
+    fn1, fn2 = str(tmpdir / "file1"), str(tmpdir / "file2")
+    fs.pipe(fn1, b"0123456789")
+    fs.pipe(fn2, b"abcdefghij")
+    ranges = [(None, None), (2, 5), (None, 3), (7, None), (-3, None), (1, -2), (5, 2)]
+    paths = [fn1] * len(ranges) + [fn2] * len(ranges) + [fn1, fn2, fn1]
+    starts = [s for s, _ in ranges] * 2 + [0, 9, 4]
+    ends = [e for _, e in ranges] * 2 + [10, 10, 6]
+
+    with patch.object(fs, "open", wraps=fs.open) as opened:
+        out = fs.cat_ranges(paths, starts, ends)
+
+    assert out == [fs.cat_file(p, s, e) for p, s, e in zip(paths, starts, ends)]
+    assert fs.cat_ranges(paths, starts, ends, max_gap=100) == out
+    assert [c.args[0] for c in opened.call_args_list] == [fn1, fn2, fn1, fn2, fn1]
+
+
+def test_cat_ranges_missing(tmpdir):
+    fs = fsspec.filesystem("file")
+    fn = str(tmpdir / "file")
+    missing = str(tmpdir / "missing")
+    fs.pipe(fn, b"0123456789")
+
+    out = fs.cat_ranges([fn, missing, missing, fn], [0, 0, 0, 5], [2, 2, 2, 7])
+    assert out[0] == b"01"
+    assert isinstance(out[1], FileNotFoundError)
+    assert isinstance(out[2], FileNotFoundError)
+    assert out[3] == b"56"
+
+    with pytest.raises(FileNotFoundError):
+        fs.cat_ranges([fn, missing], [0, 0], [2, 2], on_error="raise")
 
 
 def test_urlpath_expand_write():
@@ -616,6 +651,23 @@ def test_same_permissions_with_and_without_transaction(tmpdir):
         f.write(b"data")
 
     assert fs.info(tmpdir + "/afile")["mode"] == fs.info(tmpdir + "/bfile")["mode"]
+
+
+@pytest.mark.skipif(WIN, reason="posix file modes")
+def test_transaction_keeps_mode_of_existing_file(tmpdir):
+    # the commit replaces the file with the temporary one, which used to
+    # reset a restrictive mode to the umask default
+    path = str(tmpdir / "afile")
+    with open(path, "wb") as f:
+        f.write(b"old")
+    os.chmod(path, 0o600)
+
+    fs = LocalFileSystem()
+    with fs.transaction, fs.open(path, "wb") as f:
+        f.write(b"new")
+
+    assert fs.cat(path) == b"new"
+    assert stat.S_IMODE(os.stat(path).st_mode) == 0o600
 
 
 def test_get_umask_uses_cache():
@@ -1130,6 +1182,23 @@ def test_strip_protocol_windows_remote_shares(uri, stripped, cwd):
     stripped = stripped.format(cwd=cwd)
 
     assert LocalFileSystem._strip_protocol(uri) == stripped
+
+
+@pytest.mark.parametrize("protocol", ["other", ("file", "other"), ["file", "other"]])
+@pytest.mark.parametrize(
+    "uri, expected",
+    [
+        ("other:///path", "{current_drive}/path"),
+        ("other:/path", "{current_drive}/path"),
+        ("otherpath", "{cwd}/otherpath"),
+        ("/path", "{current_drive}/path"),
+    ],
+)
+def test_strip_protocol_custom_protocols(protocol, uri, expected, cwd, current_drive):
+    fs_cls = type("CustomFileSystem", (LocalFileSystem,), {"protocol": protocol})
+    expected = expected.format(cwd=cwd, current_drive=current_drive)
+
+    assert fs_cls._strip_protocol(uri) == expected
 
 
 def test_mkdir_twice_faile(tmpdir):
