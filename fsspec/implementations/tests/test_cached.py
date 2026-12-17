@@ -1437,6 +1437,53 @@ def test_cached_append_binary(protocol):
 
 
 @pytest.mark.parametrize("protocol", ["simplecache", "filecache"])
+@pytest.mark.parametrize(("mode", "suffix"), [("a", "suffix"), ("ab", b"suffix")])
+@pytest.mark.parametrize("initial", [None, b"prefix"])
+def test_cached_append_open_files_preserves_backend_content(
+    protocol, mode, suffix, initial, tmp_path
+):
+    fn = f"memory://append-open-files-{protocol}-{mode}-{tmp_path.name}"
+    if initial is not None:
+        with fsspec.open(fn, "wb") as f:
+            f.write(initial)
+
+    files = fsspec.open_files(
+        [f"{protocol}::{fn}"],
+        mode=mode,
+        **{protocol: {"cache_storage": str(tmp_path)}},
+    )
+    with files as handles:
+        handles[0].write(suffix)
+
+    with fsspec.open(fn, "rb") as f:
+        assert f.read() == (initial or b"") + b"suffix"
+
+
+@pytest.mark.parametrize("protocol", ["simplecache", "filecache"])
+def test_cached_append_open_files_uses_lower_cache_layer(protocol, tmp_path):
+    target = fsspec.filesystem("memory", skip_instance_cache=True)
+    path = "/append-lower-cache"
+    target.pipe_file(path, b"prefix")
+    cache1 = tmp_path / "cache1"
+    cache2 = tmp_path / "cache2"
+
+    first_cache = fsspec.filesystem(protocol, fs=target, cache_storage=str(cache1))
+    assert first_cache.cat(path) == b"prefix"
+
+    files = fsspec.open_files(
+        [path],
+        mode="ab",
+        protocol=protocol,
+        fs=target,
+        cache_storage=[str(cache1), str(cache2)],
+    )
+    with files as handles:
+        handles[0].write(b"suffix")
+
+    assert target.cat_file(path) == b"prefixsuffix"
+
+
+@pytest.mark.parametrize("protocol", ["simplecache", "filecache"])
 @pytest.mark.parametrize("target_protocol", ["memory", "file"])
 @pytest.mark.parametrize("mode", ["ab", "a+b"])
 def test_cached_append_missing(tmp_path, protocol, target_protocol, mode):

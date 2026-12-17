@@ -11,7 +11,7 @@ import weakref
 from collections.abc import Callable
 from contextlib import ExitStack, contextmanager, suppress
 from hashlib import sha256
-from shutil import rmtree
+from shutil import copyfile, rmtree
 from typing import TYPE_CHECKING, Any, ClassVar
 
 from fsspec import filesystem
@@ -657,6 +657,22 @@ class WholeFileCacheFileSystem(CachingFileSystem):
     def open_many(self, open_files, **kwargs):
         paths = [of.path for of in open_files]
         self._mkcache()
+        if "a" in open_files.mode and "r" not in open_files.mode:
+            for path in paths:
+                cached = self._check_file(path)
+                write_fn = os.path.join(self.storage[-1], self._mapper(path))
+                if cached:
+                    cached_fn = cached[-1] if isinstance(cached, tuple) else cached
+                    if os.path.abspath(cached_fn) != os.path.abspath(write_fn):
+                        os.makedirs(os.path.dirname(write_fn), exist_ok=True)
+                        with _tempfile(write_fn) as tmp:
+                            copyfile(cached_fn, tmp)
+                        if isinstance(cached, tuple):
+                            self._metadata.update_file(path, cached[0])
+                            self.save_cache()
+                elif self.fs.exists(path):
+                    self._get_cached_file_before_open(path, **kwargs)
+
         if "r" not in open_files.mode:
             return [
                 LocalTempFile(
