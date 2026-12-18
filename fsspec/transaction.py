@@ -20,36 +20,24 @@ class Transaction:
         """
         self.fs = fs
         self.files = deque()
-        self._context_depth = 0
-        self._rollback_only = False
 
     def __enter__(self):
-        if self._context_depth == 0:
-            if self.fs._intrans:
-                raise RuntimeError("Cannot enter a manually started transaction")
-            self.start()
-        self._context_depth += 1
+        self.start()
         return self
 
     def __exit__(self, exc_type, exc_val, exc_tb):
-        """Finalize staged writes only when the outermost context exits."""
-        if exc_type is not None:
-            self._rollback_only = True
-        self._context_depth -= 1
-        if self._context_depth:
-            return
-        self.complete(commit=not self._rollback_only)
+        """End transaction and commit, if exit is not due to exception"""
+        # only commit if there was no exception
+        self.complete(commit=exc_type is None)
         if self.fs:
             self.fs._intrans = False
             self.fs._transaction = None
             self.fs = None
-        if self._rollback_only and exc_type is None:
-            raise RuntimeError(
-                "Transaction rolled back because a nested transaction failed"
-            )
 
     def start(self):
         """Start a transaction on this FileSystem"""
+        if self.fs._intrans:
+            raise RuntimeError("A transaction is already active on this filesystem")
         self.files = deque()  # clean up after previous failed completions
         self.fs._intrans = True
 
@@ -116,6 +104,8 @@ class DaskTransaction(Transaction):
 
     def start(self):
         # The worker actor owns the deferred files for this transaction.
+        if self.fs._intrans:
+            raise RuntimeError("A transaction is already active on this filesystem")
         self.fs._intrans = True
 
     def complete(self, commit=True):
