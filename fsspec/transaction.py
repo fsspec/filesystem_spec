@@ -36,6 +36,8 @@ class Transaction:
 
     def start(self):
         """Start a transaction on this FileSystem"""
+        if self.fs._intrans:
+            raise RuntimeError("A transaction is already active on this filesystem")
         self.files = deque()  # clean up after previous failed completions
         self.fs._intrans = True
 
@@ -102,6 +104,8 @@ class DaskTransaction(Transaction):
 
     def start(self):
         # The worker actor owns the deferred files for this transaction.
+        if self.fs._intrans:
+            raise RuntimeError("A transaction is already active on this filesystem")
         self.fs._intrans = True
 
     def complete(self, commit=True):
