@@ -21,6 +21,21 @@ if TYPE_CHECKING:
     Detail: TypeAlias = dict[str, Any]
 
 
+def _contained_path(base: str, fn: str) -> str | None:
+    """``base`` joined with ``fn``, or None when that names something else.
+
+    ``fn`` is read back from the metadata file in ``base``, which a process
+    sharing or adopting a cache directory did not necessarily write. The cache
+    mappers only ever store the name of a file in that directory, so a value
+    resolving outside it is refused instead of read or deleted.
+    """
+    path = os.path.join(base, fn)
+    prefix = os.path.normcase(os.path.abspath(base)).rstrip(os.sep) + os.sep
+    if os.path.normcase(os.path.abspath(path)).startswith(prefix):
+        return path
+    return None
+
+
 class CacheMetadata:
     """Cache metadata.
 
@@ -107,8 +122,8 @@ class CacheMetadata:
                     # Cached file has expired
                     continue
 
-            fn = os.path.join(base, detail["fn"])
-            if os.path.exists(fn):
+            fn = _contained_path(base, detail["fn"])
+            if fn is not None and os.path.exists(fn):
                 return detail, fn
         return False
 
@@ -127,8 +142,9 @@ class CacheMetadata:
                     raise RuntimeError(
                         f"Cache metadata does not contain 'fn' for {path}"
                     )
-                fn = os.path.join(self._storage[-1], fn)
-                expired_files.append(fn)
+                fn = _contained_path(self._storage[-1], fn)
+                if fn is not None:
+                    expired_files.append(fn)
                 self.cached_files[-1].pop(path)
 
         if self.cached_files[-1]:

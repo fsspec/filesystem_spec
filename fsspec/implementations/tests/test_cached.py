@@ -173,6 +173,70 @@ def test_cache_metadata_name(tmpdir):
     assert fs2.cache_metadata_name == "cache"
 
 
+def _poison_metadata(storage, key, fn, when=None):
+    """Write a metadata file whose only entry points ``key`` at ``fn``."""
+    entry = {
+        "original": key,
+        "fn": fn,
+        "blocks": True,
+        "time": time.time() if when is None else when,
+        "uid": "x",
+    }
+    with open(os.path.join(storage, "cache"), "w") as f:
+        json.dump({key: entry}, f)
+
+
+@pytest.mark.parametrize("impl", ["filecache", "blockcache"])
+def test_cached_file_outside_storage_is_not_read(impl, tmp_path):
+    # The cache locations before the last one are read-only, so their metadata
+    # was written by whoever filled them, not by this process.
+    source = tmp_path / "source"
+    source.mkdir()
+    afile = source / "afile"
+    afile.write_bytes(b"test")
+    outside = tmp_path / "outside"
+    outside.write_bytes(b"not the cached copy")
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    writable = tmp_path / "writable"
+    key = make_path_posix(str(afile))
+
+    for fn in (os.path.relpath(outside, shared), str(outside)):
+        _poison_metadata(str(shared), key, fn)
+        fs = fsspec.filesystem(
+            impl,
+            target_protocol="file",
+            cache_storage=[str(shared), str(writable)],
+            skip_instance_cache=True,
+        )
+        assert fs.cat(str(afile)) == b"test"
+
+
+def test_cached_file_outside_storage_is_not_deleted(tmp_path):
+    source = tmp_path / "source"
+    source.mkdir()
+    afile = source / "afile"
+    afile.write_bytes(b"test")
+    outside = tmp_path / "outside"
+    outside.write_bytes(b"keep me")
+    storage = tmp_path / "storage"
+    storage.mkdir()
+    key = make_path_posix(str(afile))
+    _poison_metadata(str(storage), key, os.path.relpath(outside, storage), when=0)
+
+    fs = fsspec.filesystem(
+        "filecache",
+        target_protocol="file",
+        cache_storage=str(storage),
+        skip_instance_cache=True,
+    )
+    fs.pop_from_cache(str(afile))
+    assert outside.read_bytes() == b"keep me"
+
+    fs.clear_expired_cache()
+    assert outside.read_bytes() == b"keep me"
+
+
 @pytest.mark.parametrize(
     "cache_mapper", [BasenameCacheMapper(), BasenameCacheMapper(1), HashCacheMapper()]
 )
