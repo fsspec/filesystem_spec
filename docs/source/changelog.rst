@@ -26,6 +26,9 @@ Enhancements
 
 Fixes
 
+- Reject incorrectly sized range responses before storing them in the in-memory
+  and background block caches so callers can retry without reusing corrupt data.
+
 - Honor encoding, error handling and newline options in cached batch text reads,
   closing earlier readers if opening the batch fails.
 

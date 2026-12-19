@@ -31,6 +31,19 @@ Fetcher = Callable[[int, int], bytes]  # Maps (start, end) to bytes
 MultiFetcher = Callable[[list[int, int]], bytes]  # Maps [(start, end)] to bytes
 
 
+class _IncorrectRangeSize(OSError):
+    """A block fetch returned a different number of bytes than requested."""
+
+
+def _check_range_size(start: int, end: int, data: bytes) -> None:
+    # Cache slices assume each block starts at its advertised offset.
+    if len(data) != end - start:
+        raise _IncorrectRangeSize(
+            f"BlockCache range at offset {start} returned {len(data)} bytes, "
+            f"expected {end - start}"
+        )
+
+
 class BaseCache:
     """Pass-though cache: doesn't keep anything, calls every time
 
@@ -552,8 +565,9 @@ class BlockCache(BaseCache):
         self.total_requested_bytes += end - start
         self.miss_count += 1
         logger.info("BlockCache fetching block %d", block_number)
-        block_contents = super()._fetch(start, end)
-        return block_contents
+        data = super()._fetch(start, end)
+        _check_range_size(start, end, data)
+        return data
 
     def _read_cache(
         self, start: int, end: int, start_block_number: int, end_block_number: int
@@ -641,7 +655,10 @@ class BlockCache(BaseCache):
                 payloads = self.multi_fetcher(ranges)
             else:
                 payloads = [self.fetcher(*ranges[0])]
-            for (first_block, last_block), data in zip(batch, payloads):
+            for (first_block, last_block), (start, end), data in zip(
+                batch, ranges, payloads
+            ):
+                _check_range_size(start, end, data)
                 for offset, block_number in enumerate(
                     range(first_block, last_block + 1)
                 ):
@@ -1068,8 +1085,8 @@ class BackgroundBlockCache(BaseCache):
                 assert self._fetch_future_block_number is not None
                 if self._fetch_future.done():
                     logger.info("BlockCache joined background fetch without waiting.")
-                    self._fetch_block_cached.add_key(
-                        self._fetch_future.result(), self._fetch_future_block_number
+                    self._cache_prefetch(
+                        self._fetch_future, self._fetch_future_block_number
                     )
                     # Cleanup the fetch variables. Done with fetching the block.
                     self._fetch_future_block_number = None
@@ -1094,10 +1111,8 @@ class BackgroundBlockCache(BaseCache):
         # Need to wait for the future for the current read
         if fetch_future is not None:
             logger.info("BlockCache waiting for background fetch.")
-            # Wait until result and put it in cache
-            self._fetch_block_cached.add_key(
-                fetch_future.result(), fetch_future_block_number
-            )
+            assert fetch_future_block_number is not None
+            self._cache_prefetch(fetch_future, fetch_future_block_number)
 
         # fetch next block in the background if nothing is running in the background,
         # the block is within file and it is not already cached
@@ -1123,6 +1138,14 @@ class BackgroundBlockCache(BaseCache):
             end_block_number=end_block_number,
         )
 
+    def _cache_prefetch(self, future: Future[bytes], block_number: int) -> None:
+        try:
+            block = future.result()
+        except _IncorrectRangeSize:
+            # Leave the block uncached so a read of it fetches the range again.
+            return
+        self._fetch_block_cached.add_key(block, block_number)
+
     def _fetch_block(self, block_number: int, log_info: str = "sync") -> bytes:
         """
         Fetch the block of data for `block_number`.
@@ -1140,8 +1163,9 @@ class BackgroundBlockCache(BaseCache):
         logger.info("BlockCache fetching block (%s) %d", log_info, block_number)
         self.total_requested_bytes += end - start
         self.miss_count += 1
-        block_contents = super()._fetch(start, end)
-        return block_contents
+        data = super()._fetch(start, end)
+        _check_range_size(start, end, data)
+        return data
 
     def _read_cache(
         self, start: int, end: int, start_block_number: int, end_block_number: int

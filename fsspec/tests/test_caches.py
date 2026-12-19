@@ -1,6 +1,8 @@
 import pickle
 import string
 import time
+from concurrent.futures import wait
+from threading import Event
 
 import pytest
 
@@ -151,6 +153,81 @@ def test_background_block_cache_read_ending_on_block_boundary():
         assert cache._fetch(2, 2 * block_size) == b"cdefgh"
     finally:
         cache.close()
+
+
+@pytest.mark.parametrize("length_delta", [-1, 1])
+def test_background_block_cache_retries_wrong_size_block(length_delta):
+    data = b"ABCDEFGHIJKLMN"
+    calls = []
+
+    def fetch(start, end):
+        calls.append((start, end))
+        if (start, end) == (4, 8) and calls.count((4, 8)) == 1:
+            return data[start : end + length_delta]
+        return data[start:end]
+
+    with AbstractBufferedFile(
+        MemoryFileSystem(),
+        "path",
+        block_size=4,
+        cache_type="background",
+        size=len(data),
+    ) as f:
+        f.cache.fetcher = fetch
+        with pytest.raises(OSError, match="offset 4"):
+            f.read(len(data))
+        assert f.tell() == 0
+        assert f.read(len(data)) == data
+        assert calls.count((4, 8)) == 2
+        assert calls.count((0, 4)) == 1
+        assert f.read(1) == b""
+
+
+@pytest.mark.parametrize("completed", [False, True], ids=["pending", "completed"])
+def test_background_block_cache_discards_short_prefetch(completed, monkeypatch):
+    data = b"ABCDEFGHIJKL"
+    release = Event()
+    calls = []
+
+    def fetch(start, end):
+        calls.append((start, end))
+        if (start, end) == (4, 8) and calls.count((4, 8)) == 1:
+            assert release.wait(5)
+            return data[start : end - 1]
+        return data[start:end]
+
+    with AbstractBufferedFile(
+        MemoryFileSystem(),
+        "path",
+        block_size=4,
+        cache_type="background",
+        size=len(data),
+    ) as f:
+        f.cache.fetcher = fetch
+        try:
+            assert f.read(4) == b"ABCD"
+            future = f.cache._fetch_future
+            assert future is not None
+            if completed:
+                release.set()
+                assert wait([future], timeout=5).done == {future}
+            else:
+                assert not future.done()
+                result = future.result
+
+                def finish_prefetch():
+                    release.set()
+                    return result(timeout=5)
+
+                monkeypatch.setattr(future, "result", finish_prefetch)
+
+            # A short block returned by a prefetch must be fetched again.
+            f.seek(0)
+            assert f.read(len(data)) == data
+            assert calls.count((4, 8)) == 2
+            assert calls.count((0, 4)) == 1
+        finally:
+            release.set()
 
 
 def test_background_block_cache_no_prefetch_past_the_last_block():
@@ -965,6 +1042,70 @@ class _RecordingFile(AbstractBufferedFile):
     def _fetch_range(self, start, end):
         self.fetches.append((start, end))
         return string.ascii_letters.encode()[start:end]
+
+
+@pytest.mark.parametrize("batched", [False, True])
+@pytest.mark.parametrize("length_delta", [-2, 2])
+def test_block_cache_retries_wrong_size_range(batched, length_delta):
+    data = b"abcdefghijklmn"
+    calls = []
+
+    def fetch(start, end):
+        calls.append((start, end))
+        if (start, end) == (0, 8) and calls.count((0, 8)) == 1:
+            return data[start : end + length_delta]
+        return data[start:end]
+
+    options = {}
+    if batched:
+        options["multi_fetcher"] = lambda ranges: [fetch(s, e) for s, e in ranges]
+    with AbstractBufferedFile(
+        MemoryFileSystem(),
+        "path",
+        block_size=4,
+        cache_type="blockcache",
+        cache_options=options,
+        size=len(data),
+    ) as f:
+        f.cache.fetcher = fetch
+        f.seek(8)
+        assert f.read(4) == b"ijkl"
+        f.seek(0)
+
+        with pytest.raises(OSError, match=f"offset 0.*{8 + length_delta} bytes.*8"):
+            f.read(len(data))
+        assert f.tell() == 0
+
+        # Retry the failed range without refetching the cached block.
+        assert f.read(len(data)) == data
+        assert calls.count((0, 8)) == 2
+        assert calls.count((8, 12)) == 1
+        assert f.read(1) == b""
+
+
+def test_block_cache_retries_short_single_block():
+    data = b"abcdef"
+    calls = []
+
+    def fetch(start, end):
+        calls.append((start, end))
+        return b"e" if len(calls) == 1 else data[start:end]
+
+    with AbstractBufferedFile(
+        MemoryFileSystem(),
+        "path",
+        block_size=4,
+        cache_type="blockcache",
+        size=len(data),
+    ) as f:
+        f.cache.fetcher = fetch
+        f.seek(4)
+
+        with pytest.raises(OSError, match="offset 4.*1 bytes.*2"):
+            f.read(2)
+        assert f.tell() == 4
+        assert f.read(2) == b"ef"
+        assert calls == [(4, 6), (4, 6)]
 
 
 def test_buffered_file_blockcache_on_async_fs_uses_cat_ranges():
