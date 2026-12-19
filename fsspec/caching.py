@@ -552,8 +552,18 @@ class BlockCache(BaseCache):
         self.total_requested_bytes += end - start
         self.miss_count += 1
         logger.info("BlockCache fetching block %d", block_number)
-        block_contents = super()._fetch(start, end)
-        return block_contents
+        data = super()._fetch(start, end)
+        self._check_range_size(start, end, data)
+        return data
+
+    @staticmethod
+    def _check_range_size(start: int, end: int, data: bytes) -> None:
+        # Cache slices assume each block starts at its advertised offset.
+        if len(data) != end - start:
+            raise OSError(
+                f"BlockCache range at offset {start} returned {len(data)} bytes, "
+                f"expected {end - start}"
+            )
 
     def _read_cache(
         self, start: int, end: int, start_block_number: int, end_block_number: int
@@ -641,7 +651,10 @@ class BlockCache(BaseCache):
                 payloads = self.multi_fetcher(ranges)
             else:
                 payloads = [self.fetcher(*ranges[0])]
-            for (first_block, last_block), data in zip(batch, payloads):
+            for (first_block, last_block), (start, end), data in zip(
+                batch, ranges, payloads
+            ):
+                self._check_range_size(start, end, data)
                 for offset, block_number in enumerate(
                     range(first_block, last_block + 1)
                 ):

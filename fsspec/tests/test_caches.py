@@ -967,6 +967,70 @@ class _RecordingFile(AbstractBufferedFile):
         return string.ascii_letters.encode()[start:end]
 
 
+@pytest.mark.parametrize("batched", [False, True])
+@pytest.mark.parametrize("length_delta", [-2, 2])
+def test_block_cache_retries_wrong_size_range(batched, length_delta):
+    data = b"abcdefghijklmn"
+    calls = []
+
+    def fetch(start, end):
+        calls.append((start, end))
+        if (start, end) == (0, 8) and calls.count((0, 8)) == 1:
+            return data[start : end + length_delta]
+        return data[start:end]
+
+    options = {}
+    if batched:
+        options["multi_fetcher"] = lambda ranges: [fetch(s, e) for s, e in ranges]
+    with AbstractBufferedFile(
+        MemoryFileSystem(),
+        "path",
+        block_size=4,
+        cache_type="blockcache",
+        cache_options=options,
+        size=len(data),
+    ) as f:
+        f.cache.fetcher = fetch
+        f.seek(8)
+        assert f.read(4) == b"ijkl"
+        f.seek(0)
+
+        with pytest.raises(OSError, match=f"offset 0.*{8 + length_delta} bytes.*8"):
+            f.read(len(data))
+        assert f.tell() == 0
+
+        # Retry the failed range without refetching the cached block.
+        assert f.read(len(data)) == data
+        assert calls.count((0, 8)) == 2
+        assert calls.count((8, 12)) == 1
+        assert f.read(1) == b""
+
+
+def test_block_cache_retries_short_single_block():
+    data = b"abcdef"
+    calls = []
+
+    def fetch(start, end):
+        calls.append((start, end))
+        return b"e" if len(calls) == 1 else data[start:end]
+
+    with AbstractBufferedFile(
+        MemoryFileSystem(),
+        "path",
+        block_size=4,
+        cache_type="blockcache",
+        size=len(data),
+    ) as f:
+        f.cache.fetcher = fetch
+        f.seek(4)
+
+        with pytest.raises(OSError, match="offset 4.*1 bytes.*2"):
+            f.read(2)
+        assert f.tell() == 4
+        assert f.read(2) == b"ef"
+        assert calls == [(4, 6), (4, 6)]
+
+
 def test_buffered_file_blockcache_on_async_fs_uses_cat_ranges():
     from fsspec.asyn import AsyncFileSystem
 
