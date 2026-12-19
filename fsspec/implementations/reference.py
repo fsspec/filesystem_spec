@@ -1345,8 +1345,9 @@ class ReferenceFileSystem(AsyncFileSystem):
                     out[k] = (b"base64:" + base64.b64encode(v)).decode()
             else:
                 out[k] = v
+        data = json.dumps({"version": 1, "refs": out}).encode()
         with fsspec.open(url, "wb", **storage_options) as f:
-            f.write(json.dumps({"version": 1, "refs": out}).encode())
+            f.write(data)
 
 
 class ReferenceFile(AbstractBufferedFile):

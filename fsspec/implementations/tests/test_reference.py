@@ -222,6 +222,28 @@ def test_mutable(server, m):
     assert fs.cat("aa") == bin_data
 
 
+@pytest.mark.parametrize("existing", [True, False])
+def test_save_json_encoding_error_leaves_destination_untouched(tmp_path, existing):
+    source = tmp_path / "source"
+    source.write_bytes(b"abcdef")
+    fs = ReferenceFileSystem(fo={"part": [source, 1, 3]})
+    assert fs.cat_file("part") == b"bcd"
+
+    destination = tmp_path / "refs.json"
+    previous = b'{"version": 1, "refs": {}}'
+    if existing:
+        destination.write_bytes(previous)
+
+    # The local path can be read but cannot be encoded as JSON.
+    with pytest.raises(TypeError):
+        fs.save_json(str(destination))
+
+    if existing:
+        assert destination.read_bytes() == previous
+    else:
+        assert not destination.exists()
+
+
 def test_put_get(tmpdir):
     d1 = f"{tmpdir}/d1"
     os.mkdir(d1)
