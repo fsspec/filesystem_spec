@@ -139,6 +139,66 @@ def test_ls(server):
     }
 
 
+@pytest.mark.parametrize(
+    ("path", "maxdepth", "expected"),
+    [
+        ("survey", 1, ["survey/summary.csv"]),
+        ("survey", 2, ["survey/summary.csv", "survey/year/detail.csv"]),
+        ("reference://survey/", 1, ["survey/summary.csv"]),
+        ("", 1, ["report.txt", "report.txt.bak"]),
+        ("report.txt", 1, ["report.txt"]),
+    ],
+)
+def test_find_respects_maxdepth(path, maxdepth, expected):
+    refs = {
+        "survey/summary.csv": b"summary",
+        "survey/year/detail.csv": b"detail",
+        "survey/year/day/line.csv": b"line",
+        "survey_backup/result.csv": b"backup",
+        "report.txt": b"report",
+        "report.txt.bak": b"previous report",
+    }
+    fs = ReferenceFileSystem(fo=refs, skip_instance_cache=True)
+
+    assert fs.find(path, maxdepth=maxdepth) == expected
+    assert fs.find(path, maxdepth=maxdepth, detail=True) == {
+        key: {"name": key, "type": "file", "size": len(refs[key])} for key in expected
+    }
+
+
+@pytest.mark.parametrize("maxdepth", [0, -1])
+def test_find_rejects_invalid_maxdepth(maxdepth):
+    fs = ReferenceFileSystem(fo={"survey/summary.csv": b"summary"})
+
+    with pytest.raises(ValueError, match="maxdepth must be at least 1"):
+        fs.find("survey", maxdepth=maxdepth)
+
+
+def test_find_maxdepth_preserves_lazy_inline_references(m):
+    pd = pytest.importorskip("pandas")
+    pytest.importorskip("pyarrow")
+    root = "memory://bounded_find.parquet"
+    metadata = {
+        "metadata": {"q/.zarray": {"chunks": [1], "shape": [2]}},
+        "record_size": 2,
+    }
+    m.pipe_file(root + "/.zmetadata", json.dumps(metadata).encode())
+    buffer = BytesIO()
+    pd.DataFrame({"raw": [b"\x00ABC", b""]}).to_parquet(
+        buffer, index=False, engine="pyarrow"
+    )
+    m.pipe_file(root + "/q/refs.0.parq", buffer.getvalue())
+    refs = LazyReferenceMapper(root, fs=m, engine="pyarrow")
+    fs = ReferenceFileSystem(fo=refs, fs=m, skip_instance_cache=True)
+
+    assert fs.find("q", maxdepth=1) == ["q/.zarray", "q/0", "q/1"]
+    detail = fs.find("q", maxdepth=1, detail=True)
+    for path, size in [("q/0", 4), ("q/1", 0)]:
+        expected = {"name": path, "type": "file", "size": size}
+        assert detail[path] == expected
+        assert fs.find(path, maxdepth=1, detail=True) == {path: expected}
+
+
 def test_nested_dirs_ls():
     # issue #1430
     refs = {"a": "A", "B/C/b": "B", "B/C/d": "d", "B/_": "_"}
