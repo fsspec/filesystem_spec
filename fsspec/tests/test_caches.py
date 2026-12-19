@@ -1,6 +1,8 @@
 import pickle
 import string
 import time
+from concurrent.futures import wait
+from threading import Event
 
 import pytest
 
@@ -151,6 +153,81 @@ def test_background_block_cache_read_ending_on_block_boundary():
         assert cache._fetch(2, 2 * block_size) == b"cdefgh"
     finally:
         cache.close()
+
+
+@pytest.mark.parametrize("length_delta", [-1, 1])
+def test_background_block_cache_retries_wrong_size_block(length_delta):
+    data = b"ABCDEFGHIJKLMN"
+    calls = []
+
+    def fetch(start, end):
+        calls.append((start, end))
+        if (start, end) == (4, 8) and calls.count((4, 8)) == 1:
+            return data[start : end + length_delta]
+        return data[start:end]
+
+    with AbstractBufferedFile(
+        MemoryFileSystem(),
+        "path",
+        block_size=4,
+        cache_type="background",
+        size=len(data),
+    ) as f:
+        f.cache.fetcher = fetch
+        with pytest.raises(OSError, match="offset 4"):
+            f.read(len(data))
+        assert f.tell() == 0
+        assert f.read(len(data)) == data
+        assert calls.count((4, 8)) == 2
+        assert calls.count((0, 4)) == 1
+        assert f.read(1) == b""
+
+
+@pytest.mark.parametrize("completed", [False, True], ids=["pending", "completed"])
+def test_background_block_cache_discards_short_prefetch(completed, monkeypatch):
+    data = b"ABCDEFGHIJKL"
+    release = Event()
+    calls = []
+
+    def fetch(start, end):
+        calls.append((start, end))
+        if (start, end) == (4, 8) and calls.count((4, 8)) == 1:
+            assert release.wait(5)
+            return data[start : end - 1]
+        return data[start:end]
+
+    with AbstractBufferedFile(
+        MemoryFileSystem(),
+        "path",
+        block_size=4,
+        cache_type="background",
+        size=len(data),
+    ) as f:
+        f.cache.fetcher = fetch
+        try:
+            assert f.read(4) == b"ABCD"
+            future = f.cache._fetch_future
+            assert future is not None
+            if completed:
+                release.set()
+                assert wait([future], timeout=5).done == {future}
+            else:
+                assert not future.done()
+                result = future.result
+
+                def finish_prefetch():
+                    release.set()
+                    return result(timeout=5)
+
+                monkeypatch.setattr(future, "result", finish_prefetch)
+
+            # A short block returned by a prefetch must be fetched again.
+            f.seek(0)
+            assert f.read(len(data)) == data
+            assert calls.count((4, 8)) == 2
+            assert calls.count((0, 4)) == 1
+        finally:
+            release.set()
 
 
 def test_background_block_cache_no_prefetch_past_the_last_block():
