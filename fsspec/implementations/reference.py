@@ -107,7 +107,9 @@ class RefsValuesView(collections.abc.ValuesView):
 
 class RefsItemsView(collections.abc.ItemsView):
     def __iter__(self):
-        return zip(self._mapping.keys(), self._mapping.values())
+        for key in self._mapping._metadata_keys():
+            yield key, self._mapping[key]
+        yield from self._mapping._chunk_items()
 
 
 def ravel_multi_index(idx, sizes):
@@ -602,15 +604,26 @@ class LazyReferenceMapper(collections.abc.MutableMapping):
     def __iter__(self):
         # Caveat: returns only existing keys, so the number of these does not
         #  match len(self)
+        yield from self._metadata_keys()
+        for key, _ in self._chunk_items():
+            yield key
+
+    def _metadata_keys(self):
         metas = set(self.zmetadata)
         metas.update(self._items)
         for bit in metas:
             if isinstance(bit, str):
                 yield bit
+
+    def _chunk_items(self):
+        # Reuse the lookup that distinguishes existing chunks from missing ones.
         for field in self.listdir():
-            for k in self._keys_in_field(field):
-                if k in self:
-                    yield k
+            for key in self._keys_in_field(field):
+                try:
+                    value = self[key]
+                except KeyError:
+                    continue
+                yield key, value
 
     def __contains__(self, item):
         try:

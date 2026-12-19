@@ -997,6 +997,29 @@ def test_cat_omit_unreachable_mixed(m):
     }
 
 
+def test_lazy_reference_items_roundtrip(m):
+    root = "memory://items.parquet"
+    metadata = {
+        "metadata": {
+            ".zgroup": {"zarr_format": 2},
+            "q/.zarray": {"shape": [1], "chunks": [1]},
+        },
+        "record_size": 2,
+    }
+    m.pipe_file(root + "/.zmetadata", json.dumps(metadata).encode())
+    fs = ReferenceFileSystem(fo=root, fs=m)
+    fs.references["q/0"] = b"pending"
+
+    expected = {key: fs.cat_file(key) for key in fs.references}
+    assert dict(fs.references.items()) == expected
+    assert {k: v["size"] for k, v in fs.find("", detail=True).items()} == {
+        k: len(v) for k, v in expected.items()
+    }
+    fs.save_json("memory://items.json")
+    restored = ReferenceFileSystem(fo="memory://items.json", fs=m)
+    assert {key: restored.cat_file(key) for key in restored.references} == expected
+
+
 def test_df_single(m):
     pd = pytest.importorskip("pandas")
     pytest.importorskip("fastparquet")
