@@ -26,6 +26,8 @@ Enhancements
 
 Fixes
 
+- Keep lazy reference keys paired with their values in detailed listings and JSON exports.
+
 - Honor encoding, error handling and newline options in cached batch text reads,
   closing earlier readers if opening the batch fails.
 
