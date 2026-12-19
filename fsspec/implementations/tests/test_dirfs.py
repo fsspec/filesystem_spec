@@ -244,6 +244,68 @@ def test_join_preserves_trailing_slash(tmp_path):
     assert dirfs._join("foo/") == f"{dirfs.path}/foo/"
 
 
+@pytest.mark.parametrize(
+    "root, path, full",
+    [
+        ("/root", "/*.txt", "/root/*.txt"),
+        ("/root", "/**/*.txt", "/root/**/*.txt"),
+        ("/root", "/sub/*.txt", "/root/sub/*.txt"),
+        ("/root", "//foo", "/root/foo"),
+        ("/root", "/", "/root/"),
+        ("/", "foo", "/foo"),
+        ("/", "/foo", "/foo"),
+    ],
+)
+def test_join_leading_slash(fs, root, path, full):
+    # a leading slash is relative to the DirFileSystem root, so it must
+    # not produce a double separator in the joined path
+    dirfs = DirFileSystem(root, fs)
+    assert dirfs._join(path) == full
+
+
+def test_relpath_of_wrapped_root(fs):
+    dirfs = DirFileSystem("/", fs)
+    assert dirfs._relpath("/foo") == "foo"
+    assert dirfs._relpath("foo") == "foo"
+    assert dirfs._relpath("/") == ""
+
+
+@pytest.mark.parametrize("backend", ["local", "memory"])
+def test_glob_leading_slash(backend, tmp_path, m):
+    if backend == "local":
+        (tmp_path / "sub").mkdir()
+        (tmp_path / "top.txt").write_bytes(b"x")
+        (tmp_path / "sub" / "f.txt").write_bytes(b"x")
+        dirfs = DirFileSystem(str(tmp_path), LocalFileSystem())
+    else:
+        m.pipe({"/root/top.txt": b"x", "/root/sub/f.txt": b"x"})
+        dirfs = DirFileSystem("/root", m)
+
+    assert dirfs.cat_file("/top.txt") == b"x"
+    assert dirfs.glob("/*.txt") == ["top.txt"]
+    assert sorted(dirfs.glob("/**/*.txt")) == ["sub/f.txt", "top.txt"]
+    assert dirfs.glob("/sub/*.txt") == ["sub/f.txt"]
+    assert dirfs.expand_path("/**/*.txt") == ["sub/f.txt", "top.txt"]
+    with pytest.raises(FileNotFoundError) as excinfo:
+        dirfs.expand_path("/missing/*.txt")
+    assert "missing" in str(excinfo.value)
+    assert dirfs.path not in str(excinfo.value)
+
+
+@pytest.mark.asyncio
+async def test_async_glob_leading_slash(m):
+    m.pipe({"/root/top.txt": b"x", "/root/sub/f.txt": b"x"})
+    fs = AsyncFileSystemWrapper(fs=m, asynchronous=True)
+    dirfs = DirFileSystem("/root", fs, asynchronous=True)
+
+    assert await dirfs._glob("/*.txt") == ["top.txt"]
+    assert await dirfs._expand_path("/**/*.txt") == ["sub/f.txt", "top.txt"]
+    with pytest.raises(FileNotFoundError) as excinfo:
+        await dirfs._expand_path("/missing/*.txt")
+    assert "missing" in str(excinfo.value)
+    assert dirfs.path not in str(excinfo.value)
+
+
 def test_get_directory_contents_to_existing_directory(tmp_path):
     # https://github.com/fsspec/filesystem_spec/issues/1851: without the
     # trailing slash preserved, the second get() nests a fresh copy inside

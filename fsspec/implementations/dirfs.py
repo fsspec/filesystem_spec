@@ -82,11 +82,22 @@ class DirFileSystem(AsyncFileSystem, ChainedFileSystem):
             # join even though _strip_protocol removes it
             suffix = "/" if path.endswith("/") else ""
             path = self._strip_protocol(path)
+            # A leading separator is relative to this filesystem's root
+            # (``cat("/top.txt")`` already works that way), so strip it
+            # before joining. Otherwise the wrapped filesystem is handed
+            # ``<root>//*.txt``, whose glob matches nothing when magic
+            # follows the double separator.
+            path = path.lstrip(self.fs.sep)
             if self._guard_dotdot and _escapes_root(path):
                 raise ValueError(
                     f"path {path!r} escapes the {self.path!r} root of the filesystem"
                 )
-            joined = self.fs.sep.join((self.path, path))
+            if not path:
+                joined = self.path
+            else:
+                # rstrip so a root of "/" (or ending in the separator)
+                # does not produce a double separator either
+                joined = self.fs.sep.join((self.path.rstrip(self.fs.sep), path))
             if suffix and not joined.endswith("/"):
                 joined += "/"
             return joined
@@ -98,14 +109,16 @@ class DirFileSystem(AsyncFileSystem, ChainedFileSystem):
         if isinstance(path, str):
             if not self.path:
                 return path
+            root = self.path.rstrip(self.fs.sep)
+            if not root:
+                # the root is the wrapped filesystem's root, e.g. "/"
+                return path.lstrip(self.fs.sep)
             # We need to account for S3FileSystem returning paths that do not
             # start with a '/'
-            if path == self.path or (
-                self.path.startswith(self.fs.sep) and path == self.path[1:]
-            ):
+            if path == root or (root.startswith(self.fs.sep) and path == root[1:]):
                 return ""
-            prefix = self.path + self.fs.sep
-            if self.path.startswith(self.fs.sep) and not path.startswith(self.fs.sep):
+            prefix = root + self.fs.sep
+            if root.startswith(self.fs.sep) and not path.startswith(self.fs.sep):
                 prefix = prefix[1:]
             assert path.startswith(prefix)
             return path[len(prefix) :]
@@ -426,12 +439,20 @@ class DirFileSystem(AsyncFileSystem, ChainedFileSystem):
         return self._relpath(ret)
 
     async def _expand_path(self, path, *args, **kwargs):
-        return self._relpath(
-            await self.fs._expand_path(self._join(path), *args, **kwargs)
-        )
+        try:
+            return self._relpath(
+                await self.fs._expand_path(self._join(path), *args, **kwargs)
+            )
+        except FileNotFoundError:
+            # the wrapped error names the joined path, leaking the root;
+            # report the path the caller asked for instead
+            raise FileNotFoundError(path) from None
 
     def expand_path(self, path, *args, **kwargs):
-        return self._relpath(self.fs.expand_path(self._join(path), *args, **kwargs))
+        try:
+            return self._relpath(self.fs.expand_path(self._join(path), *args, **kwargs))
+        except FileNotFoundError:
+            raise FileNotFoundError(path) from None
 
     async def _mkdir(self, path, *args, **kwargs):
         return await self.fs._mkdir(self._join(path), *args, **kwargs)

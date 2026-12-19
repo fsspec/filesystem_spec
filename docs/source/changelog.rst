@@ -26,6 +26,9 @@ Enhancements
 
 Fixes
 
+- Fix ``DirFileSystem.glob`` returning no matches for patterns starting
+  with ``/`` whose first component contains magic, e.g. ``/*.txt`` (#2650).
+
 - Honor encoding, error handling and newline options in cached batch text reads,
   closing earlier readers if opening the batch fails.
 
