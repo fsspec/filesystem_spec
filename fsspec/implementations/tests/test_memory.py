@@ -1490,3 +1490,14 @@ def test_open_implicit_directory_raises(m, mode):
         m.open("/dir", mode)
     assert m.isdir("/dir")
     assert m.cat("/dir/file") == b"data"
+
+
+@pytest.mark.parametrize("mode", ["rb", "wb", "ab", "r+b", "w+b", "a+b"])
+def test_open_directory_implied_by_empty_subdirectory(m, mode):
+    m.mkdir("/empty")
+    m.cp_file("/empty", "/dir/child")
+    assert m.isdir("/dir")
+    with pytest.raises(IsADirectoryError):
+        m.open("/dir", mode)
+    assert not m.isfile("/dir")
+    assert m.isdir("/dir/child")
