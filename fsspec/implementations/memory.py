@@ -329,7 +329,11 @@ class MemoryFileSystem(AbstractFileSystem):
         if "x" in mode and self.exists(path):
             raise FileExistsError
         if path in self.pseudo_dirs or (
-            path not in self.store and any(p.startswith(path + "/") for p in self.store)
+            path not in self.store
+            and (
+                any(p.startswith(path + "/") for p in self.store)
+                or any(p.startswith(path + "/") for p in self.pseudo_dirs)
+            )
         ):
             raise IsADirectoryError(path)
         parent = path
