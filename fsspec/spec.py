@@ -1310,7 +1310,12 @@ class AbstractFileSystem(metaclass=_Cached):
 
         if isinstance(path, (str, os.PathLike)):
             out = self.expand_path(
-                [path], recursive, maxdepth, withdirs=withdirs, **kwargs
+                [path],
+                recursive,
+                maxdepth,
+                assume_literal=assume_literal,
+                withdirs=withdirs,
+                **kwargs,
             )
         else:
             out = set()
