@@ -1128,7 +1128,11 @@ class AsyncFileSystem(AbstractFileSystem):
 
         if isinstance(path, (str, os.PathLike)):
             out = await self._expand_path(
-                [path], recursive, maxdepth, withdirs=withdirs
+                [path],
+                recursive,
+                maxdepth,
+                assume_literal=assume_literal,
+                withdirs=withdirs,
             )
         else:
             out = set()
