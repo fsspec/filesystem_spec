@@ -2148,3 +2148,14 @@ def test_walk_on_error_reaches_subdirectories():
         ("top/readable", [], []),
     ]
     assert [str(exc) for exc in handled] == ["no access to top/locked"]
+
+
+@pytest.mark.parametrize("path_type", [str, Path])
+def test_expand_path_assume_literal_scalar(m, path_type):
+    literal = "/bucket/file[1].txt"
+    match = "/bucket/file1.txt"
+    m.pipe({literal: b"literal", match: b"match"})
+    path = path_type(literal)
+    assert m.expand_path(path, assume_literal=True) == [literal]
+    assert m.expand_path([path], assume_literal=True) == [literal]
+    assert m.expand_path(path) == [match]
