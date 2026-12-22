@@ -881,3 +881,15 @@ def test_failed_call_is_freed_without_gc():
     finally:
         if was_enabled:
             gc.enable()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path_type", [str, PurePosixPath])
+async def test_expand_path_assume_literal_scalar_async(path_type):
+    literal = "bucket/file[1].txt"
+    match = "bucket/file1.txt"
+    fs = _PrefixCapturingFS(fs_files=[literal, match])
+    path = path_type(literal)
+    assert await fs._expand_path(path, assume_literal=True) == [literal]
+    assert await fs._expand_path([path], assume_literal=True) == [literal]
+    assert await fs._expand_path(path) == [match]
