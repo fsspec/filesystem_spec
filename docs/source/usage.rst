@@ -102,6 +102,39 @@ you have ``pandas`` installed, for example, you can do the following:
     with fs.open('/remote/data/myfile.csv') as f:
         df = pd.read_csv(f, sep='|', header=None)
 
+Explore a directory
+-------------------
+
+Use ``ls`` to see a directory's immediate children, ``glob`` to select paths
+by name, and ``info`` to inspect a known path without opening the file.
+For example, suppose a reports directory contains a current CSV file and an
+archive of older ones:
+
+.. code-block:: python
+
+    import fsspec
+
+    fs = fsspec.filesystem("memory", global_store=False, skip_instance_cache=True)
+    fs.makedirs("/reports/archive")
+    fs.pipe_file("/reports/current.csv", b"n\n1\n")
+    fs.touch("/reports/archive/previous.csv")
+
+    # A detailed listing distinguishes files from directories.
+    entries = fs.ls("/reports", detail=True)
+    assert [e["name"] for e in entries if e["type"] == "file"] == ["/reports/current.csv"]
+
+    # A single * stays within one directory; ** also searches below it.
+    assert fs.glob("/reports/*.csv") == ["/reports/current.csv"]
+    assert sorted(fs.glob("/reports/**/*.csv")) == [
+        "/reports/archive/previous.csv",
+        "/reports/current.csv",
+    ]
+
+    assert fs.info("/reports/current.csv")["size"] == 4  # bytes
+
+Use ``ls(path, detail=False)`` when you only need names. Fields beyond the
+common listing metadata, such as modification times, depend on the backend.
+
 Higher-level
 ------------
 
