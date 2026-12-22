@@ -6,7 +6,7 @@ import pickle
 import subprocess
 import sys
 from collections import defaultdict
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 import numpy as np
 import pytest
@@ -2150,7 +2150,7 @@ def test_walk_on_error_reaches_subdirectories():
     assert [str(exc) for exc in handled] == ["no access to top/locked"]
 
 
-@pytest.mark.parametrize("path_type", [str, Path])
+@pytest.mark.parametrize("path_type", [str, PurePosixPath])
 def test_expand_path_assume_literal_scalar(m, path_type):
     literal = "/bucket/file[1].txt"
     match = "/bucket/file1.txt"
