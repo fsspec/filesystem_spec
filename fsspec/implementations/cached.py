@@ -792,9 +792,25 @@ class WholeFileCacheFileSystem(CachingFileSystem):
         callback=DEFAULT_CALLBACK,
         **kwargs,
     ):
-        paths = self.expand_path(
-            path, recursive=recursive, maxdepth=kwargs.get("maxdepth")
-        )
+        maxdepth = kwargs.get("maxdepth")
+        if recursive:
+            # the expansion lists the directories too, which have no contents
+            try:
+                try:
+                    paths = self.expand_path(
+                        path, recursive=True, maxdepth=maxdepth, withdirs=False
+                    )
+                except TypeError:
+                    # an override without ``withdirs``, as in adlfs
+                    paths = self.expand_path(path, recursive=True, maxdepth=maxdepth)
+                    paths = [p for p in paths if not self.fs.isdir(p)]
+            except FileNotFoundError:
+                # nothing was found: either the path holds no files, or it is not
+                # there at all, and only the second is an error
+                self.expand_path(path, recursive=True, maxdepth=maxdepth)
+                return {}
+        else:
+            paths = self.expand_path(path, maxdepth=maxdepth)
         getpaths = []
         storepaths = []
         details_to_save = {}
