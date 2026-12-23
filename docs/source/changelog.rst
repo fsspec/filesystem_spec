@@ -27,10 +27,10 @@ Enhancements
 Fixes
 
 - Do not delete empty directories in a non-recursive ``mv`` (or a recursive
-    ``mv`` with ``maxdepth``): ``copy`` does not copy directories in those
-    cases, so ``mv`` now only removes what was copied and leaves the
-    directories in place instead of deleting them without creating the
-      destination.
+  ``mv`` with ``maxdepth``): ``copy`` does not copy directories in those
+  cases, so ``mv`` now only removes what was copied and leaves the
+  directories in place instead of deleting them without creating the
+  destination.
 
 - Honor encoding, error handling and newline options in cached batch text reads,
   closing earlier readers if opening the batch fails.

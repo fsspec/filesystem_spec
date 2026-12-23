@@ -513,7 +513,7 @@ def test_mv_nonempty_directory_nonrecursive_raises(m):
     m.mkdir("/dir")
     m.pipe_file("/dir/a.txt", b"a")
     with pytest.raises(OSError, match="Directory not empty"):
-    m.mv("/dir", "/dir2")
+        m.mv("/dir", "/dir2")
     assert m.cat("/dir/a.txt") == b"a"
     assert not m.exists("/dir2")
 
