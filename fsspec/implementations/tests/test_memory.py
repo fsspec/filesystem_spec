@@ -543,6 +543,25 @@ def test_mv_empty_directory_recursive_maxdepth(m):
     assert not m.exists("/dst/empty")
 
 
+def test_mv_nonrecursive_checks_source_once(m, monkeypatch):
+    # mv classifies the source itself, so it must not hand the source to
+    # copy() to expand and classify a second time: isdir() is an info()
+    # request on filesystems where that is a round trip.
+    m.pipe_file("/a.txt", b"a")
+    checked = []
+    isdir = m.isdir
+
+    def counting_isdir(path):
+        checked.append(path)
+        return isdir(path)
+
+    monkeypatch.setattr(m, "isdir", counting_isdir)
+    m.mv("/a.txt", "/b.txt")
+
+    assert m.cat("/b.txt") == b"a"
+    assert checked.count("/a.txt") == 1
+
+
 def test_mv_recursive_maxdepth_removes_copied_directories(m):
     m.pipe({"/src/a.txt": b"a", "/src/sub/b.txt": b"b"})
     m.mv("/src", "/dst", recursive=True, maxdepth=2)

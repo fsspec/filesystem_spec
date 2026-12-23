@@ -1405,20 +1405,45 @@ class AbstractFileSystem(metaclass=_Cached):
                 source = stringify_path(path1)
                 expanded = self.expand_path(source, maxdepth=maxdepth)
                 dirs = [p for p in expanded if self.isdir(p)]
-                if dirs:
-                    if not has_magic(source):
-                        # A directory named directly cannot be moved without
-                        # recursive=True. An empty one is a no-op, as with
-                        # copy(), but a non-empty one is an error rather
-                        # than being silently left behind.
-                        for p in dirs:
-                            if self.ls(p, detail=False):
-                                raise OSError(ENOTEMPTY, "Directory not empty", p)
-                    copied = [p for p in expanded if p not in dirs]
-            # explicitly raise exception to prevent data corruption
-            self.copy(
-                path1, path2, recursive=recursive, maxdepth=maxdepth, on_error="raise"
-            )
+                if dirs and not has_magic(source):
+                    # A directory named directly cannot be moved without
+                    # recursive=True. An empty one is a no-op, as with
+                    # copy(), but a non-empty one is an error rather
+                    # than being silently left behind.
+                    for p in dirs:
+                        if self.ls(p, detail=False):
+                            raise OSError(ENOTEMPTY, "Directory not empty", p)
+                copied = [p for p in expanded if p not in dirs]
+            if copied is not None:
+                if copied:
+                    # Hand copy() the files already expanded and classified
+                    # above, with their destinations worked out the way
+                    # copy() works them out for a string source. Passing
+                    # the original source would expand it again and repeat
+                    # the isdir() check on every path, which is an extra
+                    # request per file on filesystems where info() is one.
+                    from .implementations.local import trailing_sep
+
+                    dest_is_dir = isinstance(path2, str) and (
+                        trailing_sep(path2) or self.isdir(path2)
+                    )
+                    exists = (has_magic(source) and len(copied) == 1) or (
+                        not has_magic(source)
+                        and dest_is_dir
+                        and not trailing_sep(source)
+                    )
+                    targets = other_paths(copied, path2, exists=exists)
+                    # explicitly raise exception to prevent data corruption
+                    self.copy(copied, targets, on_error="raise")
+            else:
+                # explicitly raise exception to prevent data corruption
+                self.copy(
+                    path1,
+                    path2,
+                    recursive=recursive,
+                    maxdepth=maxdepth,
+                    on_error="raise",
+                )
             if recursive and maxdepth is not None:
                 if files:
                     self.rm(files)
