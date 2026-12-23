@@ -30,6 +30,9 @@ Fixes
   closing earlier readers if opening the batch fails.
 
 - Reject writes through read-only memory file handles (#2193).
+- Pass ``rmdir``, ``modified``, ``created`` and other blocking methods that have
+  no coroutine counterpart through ``AsyncFileSystemWrapper`` to the wrapped
+  filesystem, instead of running the ``AbstractFileSystem`` defaults.
 - Raise an error when WebHDFS refuses a delete instead of reporting success.
 - Keep failed whole-file cache refreshes eligible for retry instead of marking
   stale contents as current.

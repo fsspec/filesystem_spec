@@ -4,6 +4,7 @@ import inspect
 
 import fsspec
 from fsspec.asyn import AsyncFileSystem, running_async
+from fsspec.spec import AbstractFileSystem
 
 from .chained import ChainedFileSystem
 
@@ -109,6 +110,18 @@ class AsyncFileSystemWrapper(AsyncFileSystem, ChainedFileSystem):
             ):
                 async_method = async_wrapper(method, obj=self, semaphore=self.semaphore)
                 setattr(self, f"_{method_name}", async_method)
+                # the blocking API is derived only from the coroutines that
+                # AsyncFileSystem knows about; for anything else the wrapped
+                # filesystem overrides (rmdir, modified, sign, ...), calling
+                # the method here would run the AbstractFileSystem default
+                default = getattr(AbstractFileSystem, method_name, None)
+                if (
+                    default is not None
+                    and inspect.ismethod(method)
+                    and method.__func__ is not getattr(default, "__func__", default)
+                    and not hasattr(AsyncFileSystem, f"_{method_name}")
+                ):
+                    setattr(self, method_name, method)
 
     @classmethod
     def wrap_class(cls, sync_fs_class):
