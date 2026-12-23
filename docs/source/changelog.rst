@@ -136,6 +136,9 @@ Fixes
 
 - Make FUSE CLI ``-f`` match its documented default (#1586).
 
+- Accept a bare protocol name such as ``memory`` as the URL in the FUSE CLI, as
+  documented, instead of mounting the local filesystem (#847).
+
 - Preserve source and destination URL text within relative names during ``generic.rsync``.
 
 - Accept equivalent binary update mode orderings in ``MemoryFileSystem.open``.

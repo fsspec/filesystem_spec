@@ -10,6 +10,7 @@ from fuse import FUSE, FuseOSError, LoggingMixIn, Operations
 
 from fsspec import __version__
 from fsspec.core import url_to_fs
+from fsspec.registry import available_protocols
 
 logger = logging.getLogger("fsspec.fuse")
 
@@ -206,7 +207,7 @@ def main(args):
 
     Examples:
 
-    python3 -m fsspec.fuse memory /usr/share /tmp/mem
+    python3 -m fsspec.fuse memory / /tmp/mem
 
     python3 -m fsspec.fuse local /tmp/source /tmp/local \\
             -l /tmp/fsspecfuse.log
@@ -238,7 +239,7 @@ def main(args):
 
     parser = RawDescriptionArgumentParser(prog="fsspec.fuse", description=main.__doc__)
     parser.add_argument("--version", action="version", version=__version__)
-    parser.add_argument("url", type=str, help="fs url")
+    parser.add_argument("url", type=str, help="fs url or protocol name")
     parser.add_argument("source_path", type=str, help="source directory in fs")
     parser.add_argument("mount_point", type=str, help="local directory")
     parser.add_argument(
@@ -305,7 +306,10 @@ def main(args):
     else:
         fuser = FUSEr
 
-    fs, url_path = url_to_fs(args.url, **kwargs)
+    url = args.url
+    if url in available_protocols():
+        url += "://"
+    fs, url_path = url_to_fs(url, **kwargs)
     logger.debug("Mounting %s to %s", url_path, str(args.mount_point))
     run(
         fs,
