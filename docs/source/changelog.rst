@@ -329,6 +329,10 @@ Fixes
   response has a ``Content-Encoding``, as already done for ``Content-Length``.
 - Accept a list of paths in ``WebHDFS.rm``, as the base ``rm`` does.
 
+- Omit unknown file sizes in ``AbstractFileSystem.tree`` instead of raising
+  ``TypeError``, and show the names of directories listed with a trailing slash,
+  as for HTTP.
+
 
 2026.9.0
 --------
