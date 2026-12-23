@@ -1107,6 +1107,38 @@ def test_tree(m):
     )
 
 
+def test_tree_url_listing():
+    # as listed over HTTP: no file sizes, and directory names end with "/"
+    root = "http://server/data/"
+    listings = {
+        root: [
+            {"name": root + "sub/", "size": None, "type": "directory"},
+            {"name": root + "a.txt", "size": None, "type": "file"},
+        ],
+        root + "sub/": [{"name": root + "sub/b.txt", "size": 3, "type": "file"}],
+    }
+
+    class ListingFS(AbstractFileSystem):
+        cachable = False
+
+        def ls(self, path, detail=True, **kwargs):
+            return list(listings[path])
+
+    fs = ListingFS()
+    assert fs.tree(root).splitlines() == [
+        root,
+        "├── sub",
+        "│   └── b.txt",
+        "└── a.txt",
+    ]
+    assert fs.tree(root, display_size=True).splitlines() == [
+        root,
+        "├── sub (1 file)",
+        "│   └── b.txt (3B)",
+        "└── a.txt",
+    ]
+
+
 @pytest.mark.parametrize("mode", ["wb", "ab", "xb"])
 def test_buffered_file_len_without_size(m, mode):
     with AbstractBufferedFile(m, "data", mode=mode) as stream:

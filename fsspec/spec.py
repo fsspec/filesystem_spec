@@ -1886,7 +1886,7 @@ class AbstractFileSystem(metaclass=_Cached):
                     indent if is_last_item else "│" + " " * (indent_size - 1)
                 )
 
-                name = os.path.basename(item.get("name", ""))
+                name = os.path.basename(item.get("name", "").rstrip("/"))
 
                 if display_size and item.get("type") == "directory":
                     sub_contents = self.ls(item.get("name", ""), detail=True)
@@ -1907,9 +1907,14 @@ class AbstractFileSystem(metaclass=_Cached):
                         size = f" ({num_files} file{'s' if num_files > 1 else ''})"
                     else:
                         size = f" ({num_files} file{'s' if num_files > 1 else ''}, {num_folders} subfolder{'s' if num_folders > 1 else ''})"
-                elif display_size and item.get("type") == "file":
+                elif (
+                    display_size
+                    and item.get("type") == "file"
+                    and item.get("size", 0) is not None
+                ):
                     size = f" ({format_bytes(item.get('size', 0))})"
                 else:
+                    # includes files whose listing does not give the size
                     size = ""
 
                 result.append(f"{prefix}{branch}{name}{size}")
