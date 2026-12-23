@@ -337,6 +337,24 @@ def test_paths_normalized_like_wrapped_fs():
     assert dirfs.find("") == ["a", "sub/b"]
 
 
+def test_sync_methods_without_coroutine_reach_wrapped_fs(tmp_path):
+    # rmdir, modified and created have no coroutine in AsyncFileSystem, so no
+    # blocking version is derived for them: the wrapper must still pass them on
+    # instead of running the AbstractFileSystem defaults.
+    local = LocalFileSystem()
+    fs = AsyncFileSystemWrapper(local, asynchronous=False)
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    file = tmp_path / "file"
+    file.write_bytes(b"data")
+
+    fs.rmdir(str(empty))
+    assert not empty.exists()
+
+    assert fs.modified(str(file)) == local.modified(str(file))
+    assert fs.created(str(file)) == local.created(str(file))
+
+
 @pytest.mark.asyncio
 async def test_walk():
     fs = fsspec.filesystem("memory")
