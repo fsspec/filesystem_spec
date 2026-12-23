@@ -11,6 +11,7 @@ from .core import filesystem, get_filesystem_class, split_protocol, url_to_fs
 from .implementations.chained import ChainedFileSystem
 from .implementations.dirfs import DirFileSystem
 from .implementations.local import LocalFileSystem
+from .spec import AbstractFileSystem
 from .utils import _escapes_root, check_contained
 
 _generic_fs = {}
@@ -143,6 +144,18 @@ def _resolve_fs(url, method, protocol=None, storage_options=None):
     raise ValueError(f"Unknown FS resolution method: {method}")
 
 
+def _find_skips_errors(fs):
+    """Whether find() uses the default walk, which omits what it cannot list"""
+    while isinstance(fs, DirFileSystem):
+        fs = fs.fs
+    cls = type(fs)
+    if fs.async_impl:
+        base, names = AsyncFileSystem, ("_find", "_walk")
+    else:
+        base, names = AbstractFileSystem, ("find", "walk")
+    return all(getattr(cls, name) is getattr(base, name) for name in names)
+
+
 def _info_value(info, field):
     """Value of ``field`` in a file's info dict; ``field`` may be a key or a function"""
     return field(info) if callable(field) else info[field]
@@ -232,9 +245,15 @@ def rsync(
     fs = fs or GenericFileSystem(**(inst_kwargs or {}))
     source = fs._strip_protocol(source)
     destination = fs._strip_protocol(destination)
-    allfiles = fs.find(source, withdirs=True, detail=True)
+    src_fs = _resolve_fs(source, fs.method, storage_options=fs.st_opts)
+    find_kwargs = {}
+    if delete_missing and _find_skips_errors(src_fs):
+        # An unlisted directory looks empty, and its files would be deleted
+        # from the destination although they still exist in the source.
+        find_kwargs["on_error"] = "raise"
     if not fs.isdir(source):
         raise ValueError("Can only rsync on a directory")
+    allfiles = fs.find(source, withdirs=True, detail=True, **find_kwargs)
     dest_fs = _resolve_fs(destination, fs.method, storage_options=fs.st_opts)
     to_local = _local_dest_mapper(dest_fs)
     split_backslash = to_local is not None and os.sep != "/"
@@ -263,7 +282,6 @@ def rsync(
     logger.debug(f"{len(allfiles)} files to consider for copy")
     to_delete = []
     if delete_missing:
-        src_fs = _resolve_fs(source, fs.method, storage_options=fs.st_opts)
         to_delete = [
             o
             for o, v in otherfiles.items()

@@ -26,6 +26,9 @@ Enhancements
 
 Fixes
 
+- ``generic.rsync`` with ``delete_missing=True`` raises when a source directory
+  cannot be listed, instead of deleting the destination copy of its files.
+
 - Honor encoding, error handling and newline options in cached batch text reads,
   closing earlier readers if opening the batch fails.
 
