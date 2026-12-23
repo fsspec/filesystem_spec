@@ -1149,6 +1149,39 @@ def test_cat_with_compression(tmp_path, m, protocol, compression, selection, war
         assert pathlib.Path(fn).read_bytes() == expected[path]
 
 
+@pytest.mark.parametrize("protocol", ["filecache", "simplecache"])
+def test_cat_recursive_skips_directories(m, tmp_path, protocol):
+    m.pipe({"/tree/a": b"a", "/tree/sub/b": b"b"})
+    m.mkdir("/tree/empty")
+    fs = fsspec.filesystem(protocol, fs=m, cache_storage=str(tmp_path / "cache"))
+
+    expected = {"/tree/a": b"a", "/tree/sub/b": b"b"}
+    assert fs.cat("/tree", recursive=True) == expected  # downloads the files
+    assert fs.cat("/tree", recursive=True) == expected  # reads them from the cache
+    assert fs.cat("/tree", recursive=True, maxdepth=1) == {"/tree/a": b"a"}
+    assert fs.cat("/tree/s*", recursive=True) == {"/tree/sub/b": b"b"}
+    assert fs.cat("/tree/empty", recursive=True) == {}
+    with pytest.raises(FileNotFoundError):
+        fs.cat("/tree/missing", recursive=True)
+
+
+@pytest.mark.parametrize("protocol", ["filecache", "simplecache"])
+def test_cat_recursive_expand_path_without_withdirs(tmp_path, m, protocol):
+    class NoWithdirs(type(m)):
+        # like adlfs, which lists the directories and takes no ``withdirs``
+        def expand_path(self, path, recursive=False, maxdepth=None):
+            if not recursive:
+                return [path]
+            return [path, *self.find(path, maxdepth=maxdepth, withdirs=True)]
+
+    m.pipe({"/tree/a": b"a", "/tree/sub/b": b"b"})
+    fs = fsspec.filesystem(
+        protocol, fs=NoWithdirs(), cache_storage=str(tmp_path / "cache")
+    )
+
+    assert fs.cat("/tree", recursive=True) == {"/tree/a": b"a", "/tree/sub/b": b"b"}
+
+
 @pytest.mark.parametrize("protocol", ["simplecache", "filecache"])
 @pytest.mark.parametrize("compression", ["gzip", "bz2", "infer"])
 def test_cat_does_not_poison_compressed_open(tmp_path, m, protocol, compression):
