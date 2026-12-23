@@ -56,6 +56,9 @@ Fixes
   name form a pattern. To copy such a file by its literal name, pass both paths
   as lists, e.g. ``fs.copy(["/share/a[1].txt"], ["/share/b.txt"])``.
 
+- Raise ``OSError`` when an HTTP file is replaced on the server while it is
+  being read in blocks, instead of returning a mix of both versions.
+
 - Handle a single Path in the asynchronous methods like its string
   form, as the synchronous methods do
 

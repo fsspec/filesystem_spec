@@ -848,6 +848,7 @@ class HTTPFile(AbstractBufferedFile):
         self.url = url
         self.session = session
         self.details = {"name": url, "size": size, "type": "file"}
+        self._validators = None
         super().__init__(
             fs=fs,
             path=url,
@@ -901,6 +902,29 @@ class HTTPFile(AbstractBufferedFile):
 
     _fetch_all = sync_wrapper(async_fetch_all)
 
+    def _check_unchanged(self, headers):
+        """Raise if a response describes another version than earlier blocks
+
+        The version is taken from the first block that carries an ETag or
+        Last-Modified header. Later blocks count as changed only if none of the
+        validators known from both responses match, because servers behind one
+        address may disagree on the ETag of the same file.
+        """
+        found = {
+            k: headers[k].removeprefix("W/")
+            for k in ("ETag", "Last-Modified")
+            if headers.get(k)
+        }
+        if self._validators is None:
+            self._validators = found or None
+            return
+        shared = self._validators.keys() & found.keys()
+        if shared and all(self._validators[k] != found[k] for k in shared):
+            raise OSError(
+                f"{self.url} changed on the server while it was being read; "
+                "open it again to read the new version"
+            )
+
     async def async_fetch_range(self, start, end):
         """Download a block of data
 
@@ -949,6 +973,10 @@ class HTTPFile(AbstractBufferedFile):
                 response_is_range = response_is_requested_range(
                     r.status, r.headers, start, end
                 )
+
+                if response_is_range or start == 0:
+                    # blocks of two versions must not be joined into one file
+                    self._check_unchanged(r.headers)
 
                 if response_is_range:
                     # partial content, as expected

@@ -1482,3 +1482,105 @@ async def test_async_stream_read_after_close(
     finally:
         await stream.close()
         await fs._session.close()
+
+
+@pytest.fixture
+def replaceable_file():
+    """Serve one file whose contents and validators can be swapped mid-read"""
+
+    class Handler(BaseHTTPRequestHandler):
+        body = b"a" * 300
+        validators = {}
+        gets = 0
+
+        def _reply(self, status, body, extra=()):
+            self.send_response(status)
+            self.send_header("Content-Length", str(len(body)))
+            for key, value in (*self.validators.items(), *extra):
+                self.send_header(key, value)
+            self.end_headers()
+
+        def do_HEAD(self):
+            self._reply(200, self.body)
+
+        def do_GET(self):
+            type(self).gets += 1
+            first, last = self.headers["Range"].removeprefix("bytes=").split("-")
+            part = self.body[int(first) : int(last) + 1]
+            end = int(first) + len(part) - 1
+            content_range = f"bytes {first}-{end}/{len(self.body)}"
+            self._reply(206, part, [("Content-Range", content_range)])
+            self.wfile.write(part)
+
+        def log_message(self, *args):
+            pass
+
+    httpd = HTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+    thread.start()
+    Handler.url = f"http://127.0.0.1:{httpd.server_port}/file"
+    yield Handler
+    httpd.shutdown()
+    httpd.server_close()
+    thread.join()
+
+
+DAY1 = "Mon, 01 Jan 2024 00:00:00 GMT"
+DAY2 = "Tue, 02 Jan 2024 00:00:00 GMT"
+
+
+@pytest.mark.parametrize("cache_type", ["bytes", "readahead", "blockcache"])
+@pytest.mark.parametrize(
+    "before,after",
+    [
+        ({"ETag": '"1"'}, {"ETag": '"2"'}),
+        ({"Last-Modified": DAY1}, {"Last-Modified": DAY2}),
+        (
+            {"ETag": '"1"', "Last-Modified": DAY1},
+            {"ETag": '"2"', "Last-Modified": DAY2},
+        ),
+    ],
+)
+def test_file_replaced_during_read(replaceable_file, cache_type, before, after):
+    fs = fsspec.filesystem("http", skip_instance_cache=True)
+    replaceable_file.validators = before
+    with fs.open(replaceable_file.url, block_size=100, cache_type=cache_type) as f:
+        assert f.read(50) == b"a" * 50
+        replaceable_file.body = b"b" * 300
+        replaceable_file.validators = after
+        gets = replaceable_file.gets
+        with pytest.raises(OSError, match="changed on the server"):
+            f.seek(250)
+            f.read(50)
+        # the new version will not turn back into the old one: no retries
+        assert replaceable_file.gets == gets + 1
+
+    with fs.open(replaceable_file.url, block_size=100, cache_type=cache_type) as f:
+        assert f.read(50) + f.read(250) == b"b" * 300
+
+
+@pytest.mark.parametrize(
+    "before,after",
+    [
+        ({}, {}),
+        ({"ETag": '"1"'}, {"ETag": '"1"'}),
+        ({"ETag": '"1"'}, {"ETag": 'W/"1"'}),
+        ({"ETag": '"1"'}, {}),
+        ({}, {"ETag": '"1"'}),
+        ({"ETag": '"1"'}, {"Last-Modified": DAY1}),
+        # mirrors of one file that build their ETags differently
+        (
+            {"ETag": '"1"', "Last-Modified": DAY1},
+            {"ETag": '"2"', "Last-Modified": DAY1},
+        ),
+    ],
+)
+def test_file_not_replaced_during_read(replaceable_file, before, after):
+    fs = fsspec.filesystem("http", skip_instance_cache=True)
+    replaceable_file.validators = before
+    with fs.open(replaceable_file.url, block_size=100) as f:
+        out = f.read(50)
+        replaceable_file.validators = after
+        while chunk := f.read(50):
+            out += chunk
+    assert out == b"a" * 300
