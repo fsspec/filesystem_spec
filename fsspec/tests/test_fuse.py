@@ -12,6 +12,7 @@ except OSError:
     pytest.importorskip("nonexistent")
 
 from fsspec.fuse import main, run
+from fsspec.implementations.local import LocalFileSystem
 from fsspec.implementations.memory import MemoryFileSystem
 
 
@@ -27,6 +28,22 @@ def test_cli_foreground(flags, foreground, tmp_path, mocker):
     assert isinstance(mount.call_args.args[0], MemoryFileSystem)
     assert mount.call_args.args[1:] == ("/source", str(tmp_path))
     assert mount.call_args.kwargs["foreground"] is foreground
+
+
+@pytest.mark.parametrize(
+    "url, cls",
+    [
+        ("memory", MemoryFileSystem),
+        ("memory://", MemoryFileSystem),
+        ("local", LocalFileSystem),
+    ],
+)
+def test_cli_protocol_name(url, cls, tmp_path, mocker):
+    mount = mocker.patch("fsspec.fuse.run")
+
+    main([url, "/source", str(tmp_path)])
+
+    assert type(mount.call_args.args[0]) is cls
 
 
 def test_run_defaults_to_foreground(tmp_path, mocker):
