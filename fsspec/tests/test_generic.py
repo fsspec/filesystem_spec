@@ -1,3 +1,4 @@
+import os
 import sys
 
 import pytest
@@ -810,3 +811,37 @@ def test_rsync_keeps_destination_files_when_copy_fails(m, tmp_path):
     with pytest.raises(OSError):
         rsync("memory:///source", destination.as_uri(), delete_missing=True)
     assert extra.read_bytes() == b"keep if copy fails"
+
+
+@pytest.mark.skipif(
+    os.name == "nt" or os.geteuid() == 0, reason="needs an unlistable directory"
+)
+@pytest.mark.parametrize("unlistable", ["source", "source/sub"])
+@pytest.mark.parametrize("protocol", ["file", "dir"])
+def test_rsync_delete_missing_keeps_files_it_could_not_list(
+    tmp_path, monkeypatch, unlistable, protocol
+):
+    local = LocalFileSystem()
+    monkeypatch.setitem(fsspec.generic._generic_fs, "file", local)
+    monkeypatch.setitem(
+        fsspec.generic._generic_fs, "dir", DirFileSystem(path=str(tmp_path), fs=local)
+    )
+    source, destination = tmp_path / "source", tmp_path / "destination"
+    source_url = source.as_uri() if protocol == "file" else "dir://source"
+    kwargs = {"delete_missing": True, "inst_kwargs": {"default_method": "generic"}}
+    for root in (source, destination):
+        (root / "sub").mkdir(parents=True)
+        (root / "sub" / "file").write_bytes(b"data")
+    (destination / "extra").write_bytes(b"data")
+
+    (tmp_path / unlistable).chmod(0o000)
+    try:
+        with pytest.raises(PermissionError):
+            rsync(source_url, destination.as_uri(), **kwargs)
+    finally:
+        (tmp_path / unlistable).chmod(0o755)
+    assert (destination / "sub" / "file").read_bytes() == b"data"
+
+    rsync(source_url, destination.as_uri(), **kwargs)
+    assert (destination / "sub" / "file").read_bytes() == b"data"
+    assert not (destination / "extra").exists()
