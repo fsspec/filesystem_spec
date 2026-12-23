@@ -7,7 +7,7 @@ import os
 import threading
 import warnings
 import weakref
-from errno import ESPIPE
+from errno import ENOTEMPTY, ESPIPE
 from glob import has_magic
 from hashlib import sha256
 from typing import Any
@@ -1391,22 +1391,83 @@ class AbstractFileSystem(metaclass=_Cached):
                     return
                 sources, targets = zip(*moves)
                 path1, path2 = list(sources), list(targets)
+            copied = None
             if recursive and maxdepth is not None:
                 # copy only reaches maxdepth, so only remove what it copied
                 paths = self.expand_path(path1, recursive=True, maxdepth=maxdepth)
                 dirs = [p for p in paths if self.isdir(p)]
                 files = [p for p in paths if p not in dirs]
-            # explicitly raise exception to prevent data corruption
-            self.copy(
-                path1, path2, recursive=recursive, maxdepth=maxdepth, on_error="raise"
-            )
+            elif not recursive and isinstance(stringify_path(path1), str):
+                # copy() does not copy directories in a non-recursive move,
+                # so only the files it copies may be removed below. Removing
+                # the whole source deleted empty directories without
+                # creating the destination.
+                source = stringify_path(path1)
+                expanded = self.expand_path(source, maxdepth=maxdepth)
+                dirs = [p for p in expanded if self.isdir(p)]
+                if dirs and not has_magic(source):
+                    # A directory named directly cannot be moved without
+                    # recursive=True. An empty one is a no-op, as with
+                    # copy(), but a non-empty one is an error rather
+                    # than being silently left behind.
+                    for p in dirs:
+                        if self.ls(p, detail=False):
+                            raise OSError(ENOTEMPTY, "Directory not empty", p)
+                copied = [p for p in expanded if p not in dirs]
+            if copied is not None:
+                if copied:
+                    # Hand copy() the files already expanded and classified
+                    # above, with their destinations worked out the way
+                    # copy() works them out for a string source. Passing
+                    # the original source would expand it again and repeat
+                    # the isdir() check on every path, which is an extra
+                    # request per file on filesystems where info() is one.
+                    from .implementations.local import trailing_sep
+
+                    dest_is_dir = isinstance(path2, str) and (
+                        trailing_sep(path2) or self.isdir(path2)
+                    )
+                    exists = (has_magic(source) and len(copied) == 1) or (
+                        not has_magic(source)
+                        and dest_is_dir
+                        and not trailing_sep(source)
+                    )
+                    targets = other_paths(copied, path2, exists=exists)
+                    # explicitly raise exception to prevent data corruption
+                    self.copy(copied, targets, on_error="raise")
+            else:
+                # explicitly raise exception to prevent data corruption
+                self.copy(
+                    path1,
+                    path2,
+                    recursive=recursive,
+                    maxdepth=maxdepth,
+                    on_error="raise",
+                )
             if recursive and maxdepth is not None:
                 if files:
                     self.rm(files)
-                # a directory still holding files deeper than maxdepth is kept
+                # Only remove a directory that copy() copied files out of:
+                # an empty directory is left out of a maxdepth copy, so
+                # removing it would delete it without a destination. A
+                # directory still holding files deeper than maxdepth is
+                # kept by the ls() check.
+                copied_dirs = set()
+                for f in files:
+                    parent = f.rpartition("/")[0]
+                    while parent:
+                        copied_dirs.add(parent)
+                        parent = parent.rpartition("/")[0]
                 for p in reversed(dirs):
-                    if self.exists(p) and not self.ls(p, detail=False):
+                    if (
+                        p.rstrip("/") in copied_dirs
+                        and self.exists(p)
+                        and not self.ls(p, detail=False)
+                    ):
                         self.rmdir(p)
+            elif copied is not None:
+                if copied:
+                    self.rm(copied)
             else:
                 self.rm(path1, recursive=recursive)
 
