@@ -21,6 +21,7 @@ from fsspec.utils import (
     DEFAULT_BLOCK_SIZE,
     isfilelike,
     nullcontext,
+    parse_content_range_header,
     range_response_window,
     response_is_requested_range,
     tokenize,
@@ -934,11 +935,17 @@ def _file_info(url, session, size_policy="head", **kwargs):
         if "Content-Length" in r.headers:
             info["size"] = int(r.headers["Content-Length"])
         elif "Content-Range" in r.headers:
-            info["size"] = int(r.headers["Content-Range"].split("/")[1])
+            _, _, size = parse_content_range_header(r.headers)
+            if size is not None:
+                info["size"] = size
         elif "content-length" in r.headers:
             info["size"] = int(r.headers["content-length"])
         elif "content-range" in r.headers:
-            info["size"] = int(r.headers["content-range"].split("/")[1])
+            _, _, size = parse_content_range_header(
+                {"Content-Range": r.headers["content-range"]}
+            )
+            if size is not None:
+                info["size"] = size
 
     for checksum_field in ["ETag", "Content-MD5", "Digest"]:
         if r.headers.get(checksum_field):

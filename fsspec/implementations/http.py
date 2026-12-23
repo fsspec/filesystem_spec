@@ -19,6 +19,7 @@ from fsspec.utils import (
     glob_translate,
     isfilelike,
     nullcontext,
+    parse_content_range_header,
     range_response_window,
     response_is_requested_range,
     tokenize,
@@ -1163,12 +1164,14 @@ async def _file_info(url, session, size_policy="head", **kwargs):
             if "Content-Length" in r.headers:
                 info["size"] = int(r.headers["Content-Length"])
             elif "Content-Range" in r.headers:
-                info["size"] = int(r.headers["Content-Range"].split("/")[1])
+                _, _, size = parse_content_range_header(r.headers)
+                if size is not None:
+                    info["size"] = size
 
         if "Content-Type" in r.headers:
             info["mimetype"] = r.headers["Content-Type"].partition(";")[0]
 
-        if r.headers.get("Accept-Ranges") == "none":
+        if r.headers.get("Accept-Ranges", "").lower() == "none":
             # Some servers may explicitly discourage partial content requests, but
             # the lack of "Accept-Ranges" does not always indicate they would fail
             info["partial"] = False

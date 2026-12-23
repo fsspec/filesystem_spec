@@ -692,6 +692,73 @@ def test_file_info_content_range_with_encoding(encoding):
     assert info.get("size") == (None if encoding else 5)
 
 
+@pytest.mark.parametrize(
+    ("headers", "expected_size", "expected_partial"),
+    [
+        ({"Content-Range": "bytes 0-9/*"}, None, None),
+        ({"Content-Range": "Bytes 0-9/20"}, 20, None),
+        ({"Content-Length": "10", "Accept-Ranges": "None"}, 10, False),
+        ({"Content-Length": "10", "Accept-Ranges": "NONE"}, 10, False),
+    ],
+)
+def test_file_info_content_range_and_accept_ranges(
+    headers, expected_size, expected_partial
+):
+    from fsspec.implementations.http import _file_info
+
+    class Response:
+        url = "https://example.com/data"
+
+        def __init__(self):
+            self.headers = headers
+
+        def raise_for_status(self):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            pass
+
+    class Session:
+        async def get(self, *args, **kwargs):
+            return Response()
+
+    info = asyncio.run(
+        _file_info("https://example.com/data", Session(), size_policy="get")
+    )
+    assert info.get("size") == expected_size
+    assert info.get("partial") is expected_partial
+
+
+@pytest.mark.parametrize(
+    ("headers", "expected_size"),
+    [
+        ({"Content-Range": "bytes 0-9/*"}, None),
+        ({"Content-Range": "Bytes 0-9/20"}, 20),
+        ({"content-range": "bytes 0-9/*"}, None),
+        ({"content-range": "Bytes 0-9/20"}, 20),
+    ],
+)
+def test_sync_file_info_content_range(headers, expected_size):
+    from fsspec.implementations.http_sync import _file_info
+
+    class Response:
+        def __init__(self):
+            self.headers = headers
+
+        def raise_for_status(self):
+            pass
+
+    class Session:
+        def get(self, *args, **kwargs):
+            return Response()
+
+    info = _file_info("https://example.com/data", Session(), size_policy="get")
+    assert info.get("size") == expected_size
+
+
 def test_download(server, tmpdir):
     h = fsspec.filesystem("http", headers={"give_length": "true", "head_ok": "true"})
     url = server.realfile
