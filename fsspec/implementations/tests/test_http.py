@@ -3,6 +3,7 @@ import gzip
 import io
 import json
 import os
+import pickle
 import sys
 import threading
 import time
@@ -1492,6 +1493,7 @@ def replaceable_file():
         body = b"a" * 300
         validators = {}
         gets = 0
+        truncate = 0
 
         def _reply(self, status, body, extra=()):
             self.send_response(status)
@@ -1510,7 +1512,17 @@ def replaceable_file():
             end = int(first) + len(part) - 1
             content_range = f"bytes {first}-{end}/{len(self.body)}"
             self._reply(206, part, [("Content-Range", content_range)])
+            if self.truncate:
+                type(self).truncate -= 1
+                self.replace()
+                part = part[:-1]
+                self.close_connection = True
             self.wfile.write(part)
+
+        @classmethod
+        def replace(cls):
+            cls.body = b"b" * 300
+            cls.validators = {"ETag": '"2"'}
 
         def log_message(self, *args):
             pass
@@ -1529,6 +1541,7 @@ DAY1 = "Mon, 01 Jan 2024 00:00:00 GMT"
 DAY2 = "Tue, 02 Jan 2024 00:00:00 GMT"
 
 
+@pytest.mark.parametrize("position", [50, 250])  # several blocks, or just one
 @pytest.mark.parametrize("cache_type", ["bytes", "readahead", "blockcache"])
 @pytest.mark.parametrize(
     "before,after",
@@ -1541,7 +1554,9 @@ DAY2 = "Tue, 02 Jan 2024 00:00:00 GMT"
         ),
     ],
 )
-def test_file_replaced_during_read(replaceable_file, cache_type, before, after):
+def test_file_replaced_during_read(
+    replaceable_file, cache_type, position, before, after
+):
     fs = fsspec.filesystem("http", skip_instance_cache=True)
     replaceable_file.validators = before
     with fs.open(replaceable_file.url, block_size=100, cache_type=cache_type) as f:
@@ -1550,8 +1565,8 @@ def test_file_replaced_during_read(replaceable_file, cache_type, before, after):
         replaceable_file.validators = after
         gets = replaceable_file.gets
         with pytest.raises(OSError, match="changed on the server"):
-            f.seek(250)
-            f.read(50)
+            f.seek(position)
+            f.read()
         # the new version will not turn back into the old one: no retries
         assert replaceable_file.gets == gets + 1
 
@@ -1584,3 +1599,23 @@ def test_file_not_replaced_during_read(replaceable_file, before, after):
         while chunk := f.read(50):
             out += chunk
     assert out == b"a" * 300
+
+
+def test_file_replaced_before_retry(replaceable_file):
+    # the first response breaks off, so nothing of the old version is kept
+    fs = fsspec.filesystem("http", skip_instance_cache=True, retry_wait=0)
+    replaceable_file.validators = {"ETag": '"1"'}
+    replaceable_file.truncate = 1
+    with fs.open(replaceable_file.url, block_size=100) as f:
+        assert f.read(50) + f.read(250) == b"b" * 300
+
+
+def test_blockcache_reads_through_file(replaceable_file):
+    fs = fsspec.filesystem("http", skip_instance_cache=True)
+    with fs.open(replaceable_file.url, block_size=100, cache_type="blockcache") as f:
+        assert f.read(50) == b"a" * 50
+        f.seek(250)
+        assert f.read(50) == b"a" * 50
+        f.seek(0)
+        assert f.read(250) == b"a" * 250
+        assert pickle.loads(pickle.dumps(f)).read() == b"a" * 50
