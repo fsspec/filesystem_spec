@@ -29,6 +29,8 @@ Fixes
 - Honor encoding, error handling and newline options in cached batch text reads,
   closing earlier readers if opening the batch fails.
 
+- Remove the local copy when a ``simplecache`` or ``filecache`` upload fails, so
+  that later reads do not return data that was never saved.
 - Reject writes through read-only memory file handles (#2193).
 - Raise an error when WebHDFS refuses a delete instead of reporting success.
 - Keep failed whole-file cache refreshes eligible for retry instead of marking

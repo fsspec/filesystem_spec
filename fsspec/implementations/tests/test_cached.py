@@ -2478,3 +2478,38 @@ def test_simplecache_pipe_file_create_mode(tmp_path):
     assert fs.cat_file("/pipe_mode/f") == b"replaced"
     fs.pipe_file("/pipe_mode/new", b"x", mode="create")
     assert fs.cat_file("/pipe_mode/new") == b"x"
+
+
+@pytest.mark.parametrize("protocol", ["simplecache", "filecache"])
+@pytest.mark.parametrize("warm_cache", [False, True])
+@pytest.mark.parametrize("mode", ["wb", "ab"])
+def test_failed_upload_is_not_cached(
+    tmp_path, m, monkeypatch, protocol, warm_cache, mode
+):
+    m.pipe_file("/afile", b"original")
+    fs = fsspec.filesystem(
+        protocol, target_protocol="memory", cache_storage=str(tmp_path)
+    )
+    if warm_cache:
+        assert fs.cat_file("/afile") == b"original"
+
+    def failing_put(*args, **kwargs):
+        raise OSError("upload failed")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(type(m), "put", failing_put)
+        for path in ["/afile", "/missing"]:
+            with pytest.raises(OSError, match="upload failed"):
+                with fs.open(path, mode) as f:
+                    f.write(b"never saved")
+
+    assert m.cat_file("/afile") == b"original"
+    assert fs.cat_file("/afile") == b"original"
+    with pytest.raises(FileNotFoundError):
+        fs.open("/missing", "rb")
+
+    # the same path can be written again
+    with fs.open("/afile", "wb") as f:
+        f.write(b"saved")
+    assert m.cat_file("/afile") == b"saved"
+    assert fs.cat_file("/afile") == b"saved"
