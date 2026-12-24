@@ -1255,7 +1255,13 @@ class LocalTempFile:
         self.fh.close()
         self.closed = True
         if self.autocommit:
-            self.commit()
+            try:
+                self.commit()
+            except BaseException:
+                # the local copy has the name of a cached download, so leaving it
+                # would serve data that never reached the target to later reads
+                self.discard()
+                raise
 
     def discard(self):
         self.fh.close()
