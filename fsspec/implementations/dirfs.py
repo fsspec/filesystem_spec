@@ -1,3 +1,5 @@
+import os
+
 from .. import filesystem
 from ..asyn import AsyncFileSystem
 from ..utils import _escapes_root, stringify_path
@@ -82,7 +84,9 @@ class DirFileSystem(AsyncFileSystem, ChainedFileSystem):
             # join even though _strip_protocol removes it
             suffix = "/" if path.endswith("/") else ""
             path = self._strip_protocol(path)
-            if self._guard_dotdot and _escapes_root(path):
+            # LocalFileSystem splits on os.sep too, so "..\\secret" climbs
+            # above the root on Windows; the replace is a no-op on POSIX.
+            if self._guard_dotdot and _escapes_root(path.replace(os.sep, "/")):
                 raise ValueError(
                     f"path {path!r} escapes the {self.path!r} root of the filesystem"
                 )
