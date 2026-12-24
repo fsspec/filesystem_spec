@@ -7,6 +7,7 @@ import tempfile
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 
 import pytest
 
@@ -2478,3 +2479,40 @@ def test_simplecache_pipe_file_create_mode(tmp_path):
     assert fs.cat_file("/pipe_mode/f") == b"replaced"
     fs.pipe_file("/pipe_mode/new", b"x", mode="create")
     assert fs.cat_file("/pipe_mode/new") == b"x"
+
+
+@pytest.mark.parametrize("protocol", ["simplecache", "filecache"])
+@pytest.mark.parametrize("warm_cache", [False, True])
+@pytest.mark.parametrize(
+    "mode, committed", [("wb", b"new"), ("ab", b"originalnew")], ids=["wb", "ab"]
+)
+@pytest.mark.parametrize("abort", [False, True])
+def test_whole_file_cache_transaction(
+    tmp_path, m, protocol, warm_cache, mode, committed, abort
+):
+    m.pipe_file("/existing", b"original")
+    fs = fsspec.filesystem(
+        protocol, target_protocol="memory", cache_storage=str(tmp_path)
+    )
+    if warm_cache:
+        assert fs.cat_file("/existing") == b"original"
+
+    with pytest.raises(RuntimeError) if abort else nullcontext():
+        with fs.transaction:
+            with fs.open("/existing", mode) as f:
+                f.write(b"new")
+            fs.pipe_file("/created", b"created")
+            # nothing reaches the target before the transaction ends
+            assert m.cat_file("/existing") == b"original"
+            assert not m.exists("/created")
+            if abort:
+                raise RuntimeError("abort transaction")
+
+    expected = b"original" if abort else committed
+    assert m.cat_file("/existing") == expected
+    assert fs.cat_file("/existing") == expected
+    assert m.exists("/created") is not abort
+
+    # later writes are not deferred
+    fs.pipe_file("/later", b"later")
+    assert m.cat_file("/later") == b"later"

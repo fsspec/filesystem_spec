@@ -29,6 +29,8 @@ Fixes
 - Honor encoding, error handling and newline options in cached batch text reads,
   closing earlier readers if opening the batch fails.
 
+- Defer ``filecache`` writes until the transaction commits, so that aborting a
+  transaction leaves the target files unchanged.
 - Reject writes through read-only memory file handles (#2193).
 - Raise an error when WebHDFS refuses a delete instead of reporting success.
 - Keep failed whole-file cache refreshes eligible for retry instead of marking

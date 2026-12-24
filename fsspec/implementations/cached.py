@@ -653,6 +653,7 @@ class WholeFileCacheFileSystem(CachingFileSystem):
 
     protocol = "filecache"
     local_file = True
+    transaction_type = WriteCachedTransaction
 
     def open_many(self, open_files, **kwargs):
         paths = [of.path for of in open_files]
@@ -911,7 +912,14 @@ class WholeFileCacheFileSystem(CachingFileSystem):
             # those kwargs were added by open(), we don't want them
             if k not in ["autocommit", "block_size", "cache_options"]
         }
-        return LocalTempFile(self, path, mode=mode, fn=fn, **user_specified_kwargs)
+        return LocalTempFile(
+            self,
+            path,
+            mode=mode,
+            autocommit=not self._intrans,
+            fn=fn,
+            **user_specified_kwargs,
+        )
 
     async def _cat_file(self, path, start=None, end=None, **kwargs):
         logger.debug("async cat_file %s", path)
@@ -1009,7 +1017,6 @@ class SimpleCacheFileSystem(WholeFileCacheFileSystem):
 
     protocol = "simplecache"
     local_file = True
-    transaction_type = WriteCachedTransaction
 
     def __init__(self, **kwargs):
         kw = kwargs.copy()
