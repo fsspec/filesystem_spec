@@ -314,6 +314,23 @@ def test_list():
     assert [f.path for f in of] == plist
 
 
+@pytest.mark.parametrize("paths", [[], ["a"], ["a", "b"], ("a", "b"), {"a", "b"}])
+def test_open_rejects_path_collections(paths):
+    with pytest.raises(TypeError, match=r"fsspec\.open_files"):
+        fsspec.open(paths)
+
+
+def test_open_accepts_pathlike_tuple():
+    class TuplePath(tuple):
+        __slots__ = ()
+
+        def __fspath__(self):
+            return self[0]
+
+    path = TuplePath(("memory://myfile",))
+    assert fsspec.open(path).path == "/myfile"
+
+
 def test_open_expand(m, monkeypatch):
     m.pipe("/myfile", b"hello")
     with pytest.raises(FileNotFoundError, match=r"(?s)^/my\* not found.*expand=True"):

@@ -26,6 +26,9 @@ Enhancements
 
 Fixes
 
+- Raise a clear ``TypeError`` directing callers to ``fsspec.open_files`` when
+  ``fsspec.open`` receives a collection of paths (#1773).
+
 - Honor encoding, error handling and newline options in cached batch text reads,
   closing earlier readers if opening the batch fails.
 
