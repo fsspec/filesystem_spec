@@ -221,6 +221,43 @@ def test_first_cache():
     assert cache.total_requested_bytes == 18
 
 
+def test_first_cache_short_read(m):
+    data = b"abcdefghij"
+    requests = []
+
+    def fetch(start, end):
+        requests.append((start, end))
+        if len(requests) == 1:
+            return data[:2]
+        return data[start:end]
+
+    with AbstractBufferedFile(
+        m, "file", size=len(data), block_size=5, cache_type="first"
+    ) as f:
+        f.cache.fetcher = fetch
+        assert f.read(2) == b"ab"
+        assert f.read(5) == b"cdefg"
+        assert f.tell() == 7
+        assert f.read() == b"hij"
+        f.seek(1)
+        assert f.read(3) == b"bcd"
+    assert requests == [(0, 5), (2, 7), (7, 10), (2, 4)]
+
+
+@pytest.mark.parametrize("end", [4, 7])
+def test_first_cache_short_read_before_start(end):
+    data = b"abcdefghij"
+
+    def fetch(start, stop):
+        assert start < stop
+        return data[:2] if start == 0 else data[start:stop]
+
+    cache = FirstChunkCache(5, fetch, len(data))
+    assert cache._fetch(3, end) == data[3:end]
+    assert cache._fetch(3, 3) == b""
+    assert cache._fetch(3, 2) == b""
+
+
 def test_readahead_cache():
     """
     ReadAheadCache is a cache that reads ahead of the requested range.
