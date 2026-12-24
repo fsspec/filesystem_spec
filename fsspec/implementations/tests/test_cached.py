@@ -2478,3 +2478,30 @@ def test_simplecache_pipe_file_create_mode(tmp_path):
     assert fs.cat_file("/pipe_mode/f") == b"replaced"
     fs.pipe_file("/pipe_mode/new", b"x", mode="create")
     assert fs.cat_file("/pipe_mode/new") == b"x"
+
+
+@pytest.mark.parametrize("protocol", ["simplecache", "filecache"])
+@pytest.mark.parametrize(
+    "mode, data, options, expected",
+    [
+        ("w", "café", {"encoding": "utf-16"}, "café".encode("utf-16")),
+        ("wt", "héllo", {"encoding": "ascii", "errors": "replace"}, b"h?llo"),
+        ("wt", "a\nb\n", {"newline": "\r\n"}, b"a\r\nb\r\n"),
+        ("wb", b"a\n\xff", {"encoding": "utf-16", "newline": "\r\n"}, b"a\n\xff"),
+    ],
+    ids=["encoding", "errors", "newline", "binary"],
+)
+def test_multi_cache_write_text_options(
+    tmp_path, m, protocol, mode, data, options, expected
+):
+    open_files = fsspec.open_files(
+        [f"{protocol}::memory:///{name}" for name in ["first", "second"]],
+        mode=mode,
+        cache_storage=str(tmp_path),
+        **options,
+    )
+    with open_files as files:
+        for f in files:
+            f.write(data)
+
+    assert m.cat(["/first", "/second"]) == {"/first": expected, "/second": expected}
