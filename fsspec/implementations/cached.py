@@ -657,16 +657,27 @@ class WholeFileCacheFileSystem(CachingFileSystem):
     def open_many(self, open_files, **kwargs):
         paths = [of.path for of in open_files]
         self._mkcache()
+
+        def text_options(of):
+            if "b" in open_files.mode:
+                return {}
+            return {
+                "encoding": of.encoding,
+                "errors": of.errors,
+                "newline": of.newline,
+            }
+
         if "r" not in open_files.mode:
             return [
                 LocalTempFile(
                     self.fs,
-                    path,
+                    of.path,
                     mode=open_files.mode,
-                    fn=os.path.join(self.storage[-1], self._mapper(path)),
+                    fn=os.path.join(self.storage[-1], self._mapper(of.path)),
+                    text_options=text_options(of),
                     **kwargs,
                 )
-                for path in paths
+                for of in open_files
             ]
 
         if self.compression:
@@ -704,19 +715,12 @@ class WholeFileCacheFileSystem(CachingFileSystem):
         files = []
         with ExitStack() as stack:
             for fn0, fn1, of in zip(details, downfn0, open_files):
-                text_options = {}
-                if "b" not in open_files.mode:
-                    text_options = {
-                        "encoding": of.encoding,
-                        "errors": of.errors,
-                        "newline": of.newline,
-                    }
                 files.append(
                     stack.enter_context(
                         open(
                             firstpart(fn0) if fn0 else fn1,
                             mode=open_files.mode,
-                            **text_options,
+                            **text_options(of),
                         )
                     )
                 )
@@ -1222,9 +1226,19 @@ class SimpleCacheFileSystem(WholeFileCacheFileSystem):
 class LocalTempFile:
     """A temporary local file, which will be uploaded on commit"""
 
-    def __init__(self, fs, path, fn, mode="wb", autocommit=True, seek=0, **kwargs):
+    def __init__(
+        self,
+        fs,
+        path,
+        fn,
+        mode="wb",
+        autocommit=True,
+        seek=0,
+        text_options=None,
+        **kwargs,
+    ):
         self.fn = fn
-        self.fh = open(fn, mode)
+        self.fh = open(fn, mode, **(text_options or {}))
         self.mode = mode
         if seek:
             self.fh.seek(seek)
