@@ -11,7 +11,7 @@ except OSError:
     # can succeed in importing fuse, but fail to load so
     pytest.importorskip("nonexistent")
 
-from fsspec.fuse import main, run
+from fsspec.fuse import FUSEr, main, run
 from fsspec.implementations.memory import MemoryFileSystem
 
 
@@ -36,6 +36,15 @@ def test_run_defaults_to_foreground(tmp_path, mocker):
 
     mount.assert_called_once()
     assert mount.call_args.kwargs["foreground"] is True
+
+
+def test_open_append_keeps_content(m):
+    m.pipe_file("/root/log", b"abc")
+    ops = FUSEr(m, "/root")
+    fh = ops.open("/log", os.O_WRONLY | os.O_APPEND)
+    ops.write("/log", b"d", 3, fh)
+    ops.release("/log", fh)
+    assert m.cat_file("/root/log") == b"abcd"
 
 
 def host_fuse(mountdir):
