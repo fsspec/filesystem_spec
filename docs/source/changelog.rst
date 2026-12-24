@@ -26,6 +26,9 @@ Enhancements
 
 Fixes
 
+- Fix writes through a FUSE mount failing with "Illegal seek" on filesystems with
+  buffered files, such as FTP and S3.
+
 - Honor encoding, error handling and newline options in cached batch text reads,
   closing earlier readers if opening the batch fails.
 

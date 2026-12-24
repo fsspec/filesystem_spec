@@ -82,7 +82,10 @@ class FUSEr(Operations):
     def write(self, path, data, offset, fh):
         logger.debug("write %s", (path, offset))
         f = self.cache[fh]
-        f.seek(offset)
+        # remote files are buffered and cannot seek while writing, so sequential
+        # writes must not call seek at all
+        if f.tell() != offset:
+            f.seek(offset)
         f.write(data)
         return len(data)
 
