@@ -467,14 +467,14 @@ def open(
     expand=None,
     **kwargs,
 ) -> OpenFile:
-    """Given a path or paths, return one ``OpenFile`` object.
+    """Return one ``OpenFile`` object for a single path.
 
     Parameters
     ----------
-    urlpath: string or list
+    urlpath: str or path-like
         Absolute or relative filepath. Prefix with a protocol like ``s3://``
-        to read from alternative filesystems. Should not include glob
-        character(s).
+        to read from alternative filesystems. For a list of paths, use
+        :func:`fsspec.open_files`.
     mode: 'rb', 'wt', etc.
     compression: string or None
         If given, open file using compression codec. Can either be a compression
@@ -524,9 +524,15 @@ def open(
     - For implementations in separate packages see
       https://filesystem-spec.readthedocs.io/en/latest/api.html#other-known-implementations
     """
+    path = stringify_path(urlpath)
+    if isinstance(path, (list, tuple, set)):
+        raise TypeError(
+            "fsspec.open() expects a single path. Use fsspec.open_files() "
+            "for a collection of paths."
+        )
     expand = DEFAULT_EXPAND if expand is None else expand
     out = open_files(
-        urlpath=[urlpath],
+        urlpath=[path],
         mode=mode,
         compression=compression,
         encoding=encoding,
