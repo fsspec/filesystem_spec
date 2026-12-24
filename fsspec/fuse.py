@@ -101,6 +101,8 @@ class FUSEr(Operations):
         if flags % 2 == 0:
             # read
             mode = "rb"
+        elif flags & os.O_APPEND:
+            mode = "ab"
         else:
             # write/create
             mode = "wb"
