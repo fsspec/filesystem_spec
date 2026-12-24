@@ -11,8 +11,9 @@ except OSError:
     # can succeed in importing fuse, but fail to load so
     pytest.importorskip("nonexistent")
 
-from fsspec.fuse import main, run
+from fsspec.fuse import FUSEr, main, run
 from fsspec.implementations.memory import MemoryFileSystem
+from fsspec.spec import AbstractBufferedFile
 
 
 @pytest.mark.parametrize(
@@ -36,6 +37,33 @@ def test_run_defaults_to_foreground(tmp_path, mocker):
 
     mount.assert_called_once()
     assert mount.call_args.kwargs["foreground"] is True
+
+
+class UploadedFile(AbstractBufferedFile):
+    """Buffered like the files of remote filesystems: no seek while writing"""
+
+    def _initiate_upload(self):
+        self.uploaded = b""
+
+    def _upload_chunk(self, final=False):
+        self.uploaded += self.buffer.getvalue()
+
+
+def test_write_buffered_file(mocker):
+    fs = MemoryFileSystem()
+    f = UploadedFile(fs, "/file", mode="wb", block_size=4)
+    mocker.patch.object(fs, "open", return_value=f)
+    fuser = FUSEr(fs, "/")
+    fh = fuser.open("/file", os.O_WRONLY)
+
+    assert fuser.write("/file", b"hello ", 0, fh) == 6
+    assert fuser.write("/file", b"world", 6, fh) == 5
+    # writing anywhere but at the end is still not possible
+    with pytest.raises(OSError):
+        fuser.write("/file", b"J", 0, fh)
+    fuser.release("/file", fh)
+
+    assert f.uploaded == b"hello world"
 
 
 def host_fuse(mountdir):
