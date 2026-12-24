@@ -23,6 +23,7 @@ from .utils import (
     check_contained,
     glob_translate,
     is_exception,
+    isfilelike,
     other_paths,
     stringify_path,
 )
@@ -734,8 +735,25 @@ class AsyncFileSystem(AbstractFileSystem):
                     del ex, out
         return out
 
-    async def _put_file(self, lpath, rpath, mode="overwrite", **kwargs):
-        raise NotImplementedError
+    async def _put_file(
+        self, lpath, rpath, callback=DEFAULT_CALLBACK, mode="overwrite", **kwargs
+    ):
+        """Copy single file to remote
+
+        This default reads the whole file into memory and passes it to
+        ``_pipe_file``. Backends that can upload in chunks should override it.
+        """
+        if os.path.isdir(lpath):
+            await self._makedirs(rpath, exist_ok=True)
+            return
+        with open(lpath, "rb") as f:  # noqa: ASYNC230
+            data = f.read()
+        callback.set_size(len(data))
+        if mode != "overwrite":
+            # not every backend's _pipe_file accepts mode
+            kwargs["mode"] = mode
+        await self._pipe_file(rpath, data, **kwargs)
+        callback.relative_update(len(data))
 
     async def _put(
         self,
@@ -812,8 +830,25 @@ class AsyncFileSystem(AbstractFileSystem):
             coros, batch_size=batch_size, callback=callback
         )
 
-    async def _get_file(self, rpath, lpath, **kwargs):
-        raise NotImplementedError
+    async def _get_file(self, rpath, lpath, callback=DEFAULT_CALLBACK, **kwargs):
+        """Copy single file to local
+
+        This default fetches the whole file into memory with ``_cat_file``.
+        Backends that can download in chunks should override it.
+        """
+        if not isfilelike(lpath) and await self._isdir(rpath):
+            os.makedirs(lpath, exist_ok=True)
+            return
+        data = await self._cat_file(rpath, **kwargs)
+        callback.set_size(len(data))
+        if isfilelike(lpath):
+            lpath.write(data)
+        else:
+            if parent := os.path.dirname(lpath):
+                os.makedirs(parent, exist_ok=True)
+            with open(lpath, "wb") as f:  # noqa: ASYNC230
+                f.write(data)
+        callback.relative_update(len(data))
 
     async def _get(
         self,

@@ -18,6 +18,7 @@ import pytest
 import fsspec
 import fsspec.asyn
 from fsspec.asyn import _run_coros_in_chunks
+from fsspec.callbacks import Callback
 
 
 def test_get_lock_is_thread_safe(monkeypatch):
@@ -611,6 +612,83 @@ def test_pathlike_recursive_source(tmp_path, method):
     if method == "mv":
         # mv removes the source after copying it, which expands the path again
         assert not any(name.startswith("/source/") for name in fs.files)
+
+
+class _BytesOnlyFS(_TreeFS):
+    # a backend without its own _put_file and _get_file, such as xrootd
+    _put_file = fsspec.asyn.AsyncFileSystem._put_file
+    _get_file = fsspec.asyn.AsyncFileSystem._get_file
+
+    async def _pipe_file(self, path, value, mode="overwrite", **kwargs):
+        if mode == "create" and path in self.files:
+            raise FileExistsError(path)
+        self.files[path] = value
+
+    async def _cat_file(self, path, start=None, end=None, **kwargs):
+        return self.files[path][start:end]
+
+
+def test_default_put_and_get_file(tmp_path):
+    fs = _BytesOnlyFS()
+    source = tmp_path / "source"
+    source.write_bytes(b"data")
+
+    callback = Callback()
+    fs.put_file(str(source), "/file", callback=callback)
+    assert fs.files == {"/file": b"data"}
+    assert (callback.size, callback.value) == (4, 4)
+    with pytest.raises(FileExistsError):
+        fs.put_file(str(source), "/file", mode="create")
+
+    callback = Callback()
+    target = tmp_path / "new" / "target"
+    fs.get_file("/file", str(target), callback=callback)
+    assert target.read_bytes() == b"data"
+    assert (callback.size, callback.value) == (4, 4)
+
+    out = io.BytesIO()
+    fs.get_file("/file", out)
+    assert out.getvalue() == b"data"
+
+
+def test_default_put_file_without_mode_support(tmp_path):
+    class NoModeFS(_BytesOnlyFS):
+        async def _pipe_file(self, path, value):
+            self.files[path] = value
+
+    fs = NoModeFS()
+    source = tmp_path / "source"
+    source.write_bytes(b"data")
+    fs.put_file(str(source), "/file")
+    assert fs.files == {"/file": b"data"}
+    # refused rather than silently overwritten
+    with pytest.raises(TypeError):
+        fs.put_file(str(source), "/file", mode="create")
+
+
+def test_default_put_and_get_recursive(tmp_path):
+    fs = _BytesOnlyFS()
+    source = tmp_path / "source"
+    (source / "sub").mkdir(parents=True)
+    (source / "a").write_bytes(b"a")
+    (source / "sub" / "b").write_bytes(b"b")
+
+    fs.put(str(source), "/target", recursive=True)
+    assert fs.files == {"/target/a": b"a", "/target/sub/b": b"b"}
+
+    fs.get("/target", str(tmp_path / "copy"), recursive=True)
+    assert (tmp_path / "copy" / "a").read_bytes() == b"a"
+    assert (tmp_path / "copy" / "sub" / "b").read_bytes() == b"b"
+
+
+@pytest.mark.parametrize("protocol", ["simplecache", "filecache"])
+def test_write_through_cache_without_put_file(tmp_path, protocol):
+    # https://github.com/fsspec/filesystem_spec/issues/1671
+    fs = _BytesOnlyFS()
+    cached = fsspec.filesystem(protocol, fs=fs, cache_storage=str(tmp_path))
+    with cached.open("/file", "wb") as f:
+        f.write(b"data")
+    assert fs.files == {"/file": b"data"}
 
 
 # ---------------------------------------------------------------------------

@@ -73,6 +73,10 @@ Fixes
 
 - Avoid empty backend range requests at EOF with the first-chunk cache.
 
+- Give ``AsyncFileSystem`` default ``_put_file`` and ``_get_file`` methods based on
+  ``_pipe_file`` and ``_cat_file``, so ``put``, ``get`` and writes through
+  ``simplecache``/``filecache`` work for backends that do not implement them (#1671).
+
 - Forward per-call reference ``cat_file`` options to the target filesystem.
 
 - Leave out passwords in nested options such as ``target_options`` when
