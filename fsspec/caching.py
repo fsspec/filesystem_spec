@@ -435,27 +435,33 @@ class FirstChunkCache(BaseCache):
         if end is None:
             end = self.size
         end = min(end, self.size)
+        if start >= end:
+            return b""
 
-        if start < self.blocksize:
-            if self.cache is None:
-                self.miss_count += 1
-                if end > self.blocksize:
-                    self.total_requested_bytes += end
-                    data = self.fetcher(0, end)
-                    self.cache = data[: self.blocksize]
-                    return data[start:]
-                self.cache = self.fetcher(0, self.blocksize)
-                self.total_requested_bytes += self.blocksize
+        if self.cache is None and start < self.blocksize:
+            self.miss_count += 1
+            fetch_end = max(self.blocksize, end)
+            self.total_requested_bytes += fetch_end
+            data = self.fetcher(0, fetch_end)
+            self.cache = data[: self.blocksize]
+            # If a short fetch stopped before the requested range, fall through
+            # to a direct fetch from start instead of reporting a false EOF.
+            if end > len(self.cache) and (start == 0 or start < len(data)):
+                return data[start:end]
+
+        # Only the bytes actually received are available for subsequent reads.
+        if self.cache is not None and start < len(self.cache):
+            cached_end = len(self.cache)
             part = self.cache[start:end]
-            if end > self.blocksize:
-                self.total_requested_bytes += end - self.blocksize
-                part += self.fetcher(self.blocksize, end)
+            if end > cached_end:
+                self.total_requested_bytes += end - cached_end
+                part += self.fetcher(cached_end, end)
             self.hit_count += 1
             return part
-        else:
-            self.miss_count += 1
-            self.total_requested_bytes += end - start
-            return self.fetcher(start, end)
+
+        self.miss_count += 1
+        self.total_requested_bytes += end - start
+        return self.fetcher(start, end)
 
 
 class BlockCache(BaseCache):
