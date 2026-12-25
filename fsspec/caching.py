@@ -755,6 +755,19 @@ class BytesCache(BaseCache):
         return len(self.cache)
 
 
+def _cached_readuntil_size(
+    cache: BaseCache | None, start: int, delimiter: bytes, blocksize: int
+) -> int | None:
+    """Bytes through the first delimiter in the next block, if already buffered."""
+    if not isinstance(cache, (BytesCache, ReadAheadCache)):
+        return None
+    if cache.start is None or start < cache.start or not isinstance(cache.cache, bytes):
+        return None
+    offset = start - cache.start
+    found = cache.cache.find(delimiter, offset, offset + blocksize)
+    return None if found < 0 else found + len(delimiter) - offset
+
+
 class AllBytes(BaseCache):
     """Cache entire contents of the file"""
 

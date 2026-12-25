@@ -12,6 +12,7 @@ from glob import has_magic
 from hashlib import sha256
 from typing import Any
 
+from .caching import _cached_readuntil_size
 from .callbacks import DEFAULT_CALLBACK
 from .config import apply_config, conf
 from .dircache import DirCache
@@ -2377,6 +2378,15 @@ class AbstractBufferedFile(io.IOBase):
             How much to read in each go. Defaults to file blocksize - which may
             mean a new read on every call.
         """
+        # Reading a full block can copy megabytes or fetch another range
+        # even when the entire line is already in the cache.
+        if blocks is None:
+            length = _cached_readuntil_size(
+                getattr(self, "cache", None), self.tell(), char, self.blocksize
+            )
+            if length is not None:
+                return self.read(length)
+
         out = []
         tail = b""
         overlap = max(len(char) - 1, 0)

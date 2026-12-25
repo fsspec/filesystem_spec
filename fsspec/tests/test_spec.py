@@ -1210,6 +1210,19 @@ def test_buffered_readuntil_delimiters(
         assert stream.tell() == position
 
 
+@pytest.mark.parametrize("cache_type", ["readahead", "bytes"])
+def test_buffered_lines_use_cached_delimiters(m, cache_type):
+    line = b"abc\n"
+    m.pipe_file("lines", line * 24)
+    with AbstractBufferedFile(m, "lines", cache_type=cache_type, block_size=32) as f:
+        # The first read fills the cache with 16 lines. Reading those lines
+        # should not fetch another range just to find the next newline.
+        assert [next(f) for _ in range(16)] == [line] * 16
+        assert f.tell() == 64
+        assert f.cache.miss_count == 1
+        assert list(f) == [line] * 8
+
+
 @pytest.mark.parametrize("cache_type", ["none", "bytes", "readahead"])
 @pytest.mark.parametrize("method", ["readinto", "readinto1"])
 @pytest.mark.parametrize("position", [0, 13])
