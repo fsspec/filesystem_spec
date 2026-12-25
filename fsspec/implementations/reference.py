@@ -998,7 +998,7 @@ class ReferenceFileSystem(AsyncFileSystem):
                 max_gap=self.max_gap,
                 max_block=self.max_block,
             )
-            bytes_out = fs.cat_ranges(new_paths, new_starts, new_ends)
+            bytes_out = fs.cat_ranges(new_paths, new_starts, new_ends, **kwargs)
 
             # unbundle from merged bytes - simple approach
             for u, s, e, p in zip(urls, starts, ends, valid_paths):
