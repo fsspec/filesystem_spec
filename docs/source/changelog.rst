@@ -26,6 +26,9 @@ Enhancements
 
 Fixes
 
+- Closing a file with ``cache_type="background"`` no longer waits for its worker
+  thread, which could deadlock when an unclosed file was garbage collected.
+
 - Honor encoding, error handling and newline options in cached batch text reads,
   closing earlier readers if opening the batch fails.
 

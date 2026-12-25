@@ -1,5 +1,6 @@
 import pickle
 import string
+import threading
 import time
 
 import pytest
@@ -769,7 +770,33 @@ def test_background_shutdown_on_close():
 
     with pytest.raises(RuntimeError, match="cannot schedule new futures"):
         executor.submit(lambda: None)
+    executor.shutdown(wait=True)
     assert cache_ref() is None
+
+
+def test_background_close_does_not_wait_for_prefetch():
+    data = b"abcdefgh"
+    prefetching = threading.Event()
+    release = threading.Event()
+
+    def fetcher(start, end):
+        if start == 4:
+            prefetching.set()
+            release.wait(2)
+        return data[start:end]
+
+    cache = BackgroundBlockCache(4, fetcher, len(data))
+    assert cache._fetch(0, 1) == b"a"
+    assert prefetching.wait(10)
+    (worker,) = cache._thread_executor._threads
+
+    cache.close()
+    running_after_close = worker.is_alive()
+    release.set()
+    worker.join(10)
+
+    assert running_after_close
+    assert not worker.is_alive()
 
 
 def test_register_cache():

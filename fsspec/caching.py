@@ -1025,7 +1025,9 @@ class BackgroundBlockCache(BaseCache):
 
         if future is not None:
             future.cancel()
-        self._thread_executor.shutdown(wait=True, cancel_futures=True)
+        # Don't wait for the worker. The garbage collector can close a file in a
+        # thread that is just starting, and joining the worker can deadlock there.
+        self._thread_executor.shutdown(wait=False, cancel_futures=True)
 
         # UpdatableLRU stores a bound method and otherwise forms a reference cycle.
         del self._fetch_block_cached
