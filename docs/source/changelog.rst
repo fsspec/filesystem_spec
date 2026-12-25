@@ -30,6 +30,9 @@ Fixes
   closing earlier readers if opening the batch fails.
 
 - Reject writes through read-only memory file handles (#2193).
+- Treat null parquet references as missing chunks with pandas 3, and list exactly
+  the chunks which have a reference in ``LazyReferenceMapper.ls``, including inline
+  ones that start with a zero byte and ones which are not saved yet.
 - Raise an error when WebHDFS refuses a delete instead of reporting success.
 - Keep failed whole-file cache refreshes eligible for retry instead of marking
   stale contents as current.
