@@ -1252,6 +1252,116 @@ def test_deep_parq(m, engine):
     ]
 
 
+def _sparse_parquet_refs(m, engine):
+    """An array of 8 chunks, of which 0, 2 and 3 have a reference"""
+    lz = LazyReferenceMapper.create(
+        "memory://sparse.parq", fs=m, record_size=4, engine=engine
+    )
+    zarray = {
+        "zarr_format": 2,
+        "shape": [16],
+        "chunks": [2],
+        "dtype": "<i4",
+        "compressor": None,
+        "filters": None,
+        "fill_value": -1,
+        "order": "C",
+    }
+    for group in ["", "group/", "group/empty/"]:
+        lz[f"{group}.zgroup"] = b'{"zarr_format": 2}'
+    lz["group/x/.zarray"] = json.dumps(zarray).encode()
+    lz["group/x/0"] = b"\x00\x00\x00\x00\x01\x00\x00\x00"
+    lz["group/x/2"] = ["memory://data", 0, 8]
+    lz["group/x/3"] = ["memory://data"]
+    return lz
+
+
+@pytest.mark.parametrize("engine", ["fastparquet", "pyarrow"])
+def test_parquet_missing_chunks(m, engine):
+    pytest.importorskip("kerchunk")
+    pytest.importorskip(engine)
+    _sparse_parquet_refs(m, engine).flush()
+    lz = LazyReferenceMapper("memory://sparse.parq", fs=m, engine=engine)
+
+    # chunk 1 is a null in the first partition, there is no second partition
+    for chunk in ["group/x/1", "group/x/4"]:
+        assert chunk not in lz
+        with pytest.raises(KeyError):
+            lz[chunk]
+
+
+def test_parquet_missing_chunks_zarr(m):
+    pytest.importorskip("kerchunk")
+    zarr = pytest.importorskip("zarr")
+    skip_zarr_2()
+    pytest.importorskip("fastparquet")
+    _sparse_parquet_refs(m, "fastparquet").flush()
+    m.pipe("/data", b"\x02\x00\x00\x00\x03\x00\x00\x00")
+    g = zarr.open_group(
+        "reference://",
+        storage_options={"fo": "memory://sparse.parq", "remote_protocol": "memory"},
+        zarr_format=2,
+        mode="r",
+    )
+    expected = [0, 1, -1, -1, 2, 3, 2, 3] + [-1] * 8
+    assert g["group/x"][:].tolist() == expected
+
+
+@pytest.mark.parametrize("engine", ["fastparquet", "pyarrow"])
+@pytest.mark.parametrize("saved", [True, False])
+def test_parquet_ls(m, engine, saved):
+    pytest.importorskip("kerchunk")
+    pytest.importorskip(engine)
+    lz = _sparse_parquet_refs(m, engine)
+    if saved:
+        lz.flush()
+        lz = LazyReferenceMapper("memory://sparse.parq", fs=m, engine=engine)
+
+    expected = {
+        "": [".zgroup", ".zmetadata", "group"],
+        "group": ["group/.zgroup", "group/empty", "group/x"],
+        "group/empty": ["group/empty/.zgroup"],
+        "group/x": ["group/x/.zarray", "group/x/0", "group/x/2", "group/x/3"],
+    }
+    for path, names in expected.items():
+        assert lz.ls(path, detail=False) == names
+        assert [info["name"] for info in lz.ls(path)] == names
+    # the size of a whole file is not known here
+    assert [info["size"] for info in lz.ls("group/x")][1:] == [8, 8, None]
+    with pytest.raises(KeyError):
+        lz.ls("group/unknown")
+
+    # changes which are not saved yet are listed too
+    del lz["group/x/0"]
+    lz["group/x/5"] = b"base64:AAECAw=="
+    infos = lz.ls("group/x")
+    assert [info["name"] for info in infos][1:] == [
+        "group/x/2",
+        "group/x/3",
+        "group/x/5",
+    ]
+    assert infos[-1]["size"] == 4
+
+
+def test_parquet_get_recursive(m, tmpdir):
+    pytest.importorskip("kerchunk")
+    _sparse_parquet_refs(m, "pyarrow").flush()
+    m.pipe("/data", b"01234567")
+    lz = LazyReferenceMapper("memory://sparse.parq", fs=m, engine="pyarrow")
+    fs = fsspec.filesystem("reference", fo=lz, remote_protocol="memory")
+    out = str(tmpdir / "out")
+    fs.get("group", out, recursive=True)
+    found = {name.removeprefix(out) for name in LocalFileSystem().find(out)}
+    assert found == {
+        "/.zgroup",
+        "/empty/.zgroup",
+        "/x/.zarray",
+        "/x/0",
+        "/x/2",
+        "/x/3",
+    }
+
+
 def test_parquet_no_data(m):
     zarr = pytest.importorskip("zarr")
     skip_zarr_2()

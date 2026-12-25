@@ -6,7 +6,6 @@ import logging
 import math
 import os
 from functools import lru_cache
-from itertools import chain
 from typing import TYPE_CHECKING, Literal
 
 import fsspec.core
@@ -219,7 +218,16 @@ class LazyReferenceMapper(collections.abc.MutableMapping):
             data = io.BytesIO(self.fs.cat_file(path))
             try:
                 df = self.pd.read_parquet(data, engine=self.engine)
-                refs = {c: df[c].to_numpy(copy=True) for c in df.columns}
+                # a missing path or raw value is always None here, whichever null
+                # value the engine and the version of pandas use for it
+                refs = {
+                    c: (
+                        df[c].to_numpy(dtype=object, na_value=None, copy=True)
+                        if c in ("path", "raw")
+                        else df[c].to_numpy(copy=True)
+                    )
+                    for c in df.columns
+                }
             except OSError:
                 refs = None
             return refs
@@ -265,68 +273,62 @@ class LazyReferenceMapper(collections.abc.MutableMapping):
     def ls(self, path="", detail=True):
         """Shortcut file listings"""
         path = path.rstrip("/")
-        pathdash = path + "/" if path else ""
-        dirnames = self.listdir()
-        dirs = [
-            d
-            for d in dirnames
-            if d.startswith(pathdash) and "/" not in d.lstrip(pathdash)
+        prefix = f"{path}/" if path else ""
+
+        def is_child(name):
+            # the keys of unsaved chunks in _items are (field, record) tuples
+            return (
+                isinstance(name, str)
+                and name.startswith(prefix)
+                and "/" not in name.removeprefix(prefix)
+            )
+
+        out = [
+            {"name": name, "type": "directory", "size": 0}
+            for name in self.listdir()
+            if is_child(name)
         ]
-        if dirs:
-            others = {
-                f
-                for f in chain(
-                    [".zmetadata"],
-                    (name for name in self.zmetadata),
-                    (name for name in self._items),
-                )
-                if f.startswith(pathdash) and "/" not in f.lstrip(pathdash)
-            }
-            if detail is False:
-                others.update(dirs)
-                return sorted(others)
-            dirinfo = [{"name": name, "type": "directory", "size": 0} for name in dirs]
-            fileinfo = [
-                {
-                    "name": name,
-                    "type": "file",
-                    "size": len(
-                        json.dumps(self.zmetadata[name])
-                        if name in self.zmetadata
-                        else self._items[name]
-                    ),
-                }
-                for name in others
-            ]
-            return sorted(dirinfo + fileinfo, key=lambda s: s["name"])
-        field = path
-        others = set(
-            [name for name in self.zmetadata if name.startswith(f"{path}/")]
-            + [name for name in self._items if name.startswith(f"{path}/")]
-        )
-        fileinfo = [
+        out.extend(
             {
                 "name": name,
                 "type": "file",
-                "size": len(
-                    json.dumps(self.zmetadata[name])
-                    if name in self.zmetadata
-                    else self._items[name]
-                ),
+                "size": len(_inline_data(self._load_one_key(name))),
             }
-            for name in others
-        ]
-        keys = self._keys_in_field(field)
+            for name in {*self.zmetadata, *self._items}
+            if is_child(name)
+        )
+        out.sort(key=lambda info: info["name"])
+        if f"{path}/.zarray" in self.zmetadata:
+            out.extend(self._ls_chunks(path))
+        if not out:
+            raise KeyError(path)
+        return out if detail else [info["name"] for info in out]
 
-        if detail is False:
-            return list(others) + list(keys)
-        recs = self._generate_all_records(field)
-        recinfo = [
-            {"name": name, "type": "file", "size": rec[-1]}
-            for name, rec in zip(keys, recs)
-            if rec[0]  # filters out path==None, deleted/missing
-        ]
-        return fileinfo + recinfo
+    def _ls_chunks(self, field):
+        """File details of the chunks in a field, without the missing ones"""
+        keys = self._keys_in_field(field)
+        for record in itertools.count():
+            names = list(itertools.islice(keys, self.record_size))
+            if not names:
+                return
+            try:
+                refs = list(self._generate_record(field, record))
+            except FileNotFoundError:
+                # none of the chunks in this partition were saved
+                refs = [None] * len(names)
+            unsaved = self._items.get((field, record), {})
+            for i, (name, ref) in enumerate(zip(names, refs)):
+                ref = unsaved.get(i, ref)
+                if ref is None:
+                    continue
+                if not isinstance(ref, (list, tuple)):
+                    size = len(_inline_data(ref))
+                elif ref[0] is None:
+                    continue
+                else:
+                    # unknown for a whole file, saved with offset and size zero
+                    size = ref[2] if any(ref[1:]) else None
+                yield {"name": name, "type": "file", "size": size}
 
     def _load_one_key(self, key):
         """Get the reference for one key
@@ -402,7 +404,7 @@ class LazyReferenceMapper(collections.abc.MutableMapping):
             return refs["raw"]
         else:
             # Mix of urls and raws
-            return (list(t[:3]) if not t[3] else t[3] for t in it)
+            return (list(t[:3]) if t[3] is None else t[3] for t in it)
 
     def _generate_all_records(self, field):
         """Load all the references within a field by iterating over the parquet files"""
