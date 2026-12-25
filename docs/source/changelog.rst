@@ -26,6 +26,10 @@ Enhancements
 
 Fixes
 
+- Raise "Directory not empty" instead of ``FileNotFoundError`` when
+  ``MemoryFileSystem.rmdir`` is given a directory that only exists because
+  of the files below it.
+
 - Honor encoding, error handling and newline options in cached batch text reads,
   closing earlier readers if opening the batch fails.
 
