@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import io
 import logging
+import os
 import posixpath
 import re
 from contextlib import ExitStack
@@ -562,14 +563,16 @@ def open_local(
     if "r" not in mode:
         raise ValueError("Can only ensure local files when reading")
     of = open_files(url, mode=mode, **storage_options)
-    if not getattr(of[0].fs, "local_file", False):
+    if not getattr(of.fs, "local_file", False):
         raise ValueError(
             "open_local can only be used on a filesystem which"
             " has attribute local_file=True"
         )
+    if not of:
+        return []
     with of as files:
         paths = [f.name for f in files]
-    if (isinstance(url, str) and not has_magic(url)) or isinstance(url, Path):
+    if isinstance(url, (str, os.PathLike)) and not has_magic(os.fspath(url)):
         return paths[0]
     return paths
 

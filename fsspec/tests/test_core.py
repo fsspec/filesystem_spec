@@ -297,6 +297,51 @@ def test_open_local_w_list_of_path():
     assert all(isinstance(elem, str) for elem in fn)
 
 
+def test_open_local_empty_glob(tmp_path):
+    pattern = os.path.join(str(tmp_path), "missing_*.txt")
+    assert open_local(pattern) == []
+    assert open_local([pattern]) == []
+    assert open_local(tmp_path / "missing_*.txt") == []
+    assert (
+        open_local(
+            f"simplecache::memory:///missing_{tmp_path.name}_*.txt",
+            cache_storage=str(tmp_path / "simplecache"),
+        )
+        == []
+    )
+    assert (
+        open_local(
+            f"filecache::memory:///missing_{tmp_path.name}_*.txt",
+            cache_storage=str(tmp_path / "filecache"),
+        )
+        == []
+    )
+
+
+def test_open_local_empty_glob_not_local():
+    with pytest.raises(ValueError, match="attribute local_file=True"):
+        open_local("memory:///missing_open_local_*.txt")
+
+
+def test_open_local_w_path_magic(tmp_path):
+    f1 = tmp_path / "f1"
+    f2 = tmp_path / "f2"
+    f1.write_text("test1", encoding="utf-8")
+    f2.write_text("test2", encoding="utf-8")
+
+    matches = open_local(tmp_path / "f*")
+    assert isinstance(matches, list)
+    assert matches == open_local(os.path.join(str(tmp_path), "f*"))
+    assert len(matches) == 2
+
+    single_match = open_local(tmp_path / "f1*")
+    assert isinstance(single_match, list)
+    assert len(single_match) == 1
+
+    literal = open_local(f1)
+    assert isinstance(literal, str)
+
+
 def test_xz_lzma_compressions():
     pytest.importorskip("lzma")
     # Ensure that both 'xz' and 'lzma' compression names can be parsed
