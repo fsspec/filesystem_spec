@@ -121,6 +121,19 @@ def test_range_uses_identity_representation(
     assert all(h["Accept-Encoding"] == "identity" for _, h in metadata)
 
 
+@pytest.mark.parametrize("start,end", [(0, 100), (200, 300)])
+def test_cat_file_range_uses_identity_representation(encoded_range_server, start, end):
+    server = encoded_range_server
+    expected = server.content[start:end]
+    fs = fsspec.filesystem("http")
+    assert fs.cat_file(server.url, start, end) == expected
+    assert fs.cat_ranges([server.url], [start], [end]) == [expected]
+    assert all(h["Accept-Encoding"] == "identity" for _, h in server.requests)
+    # whole-file reads may still be compressed
+    assert fs.cat_file(server.url) == server.content
+    assert "gzip" in server.requests[-1][1]["Accept-Encoding"]
+
+
 @pytest.mark.parametrize(
     "encoded_range_server",
     [
@@ -162,6 +175,7 @@ def test_range_preserves_explicit_encoding(encoded_range_server, header_name, lo
         assert f.read(5) == server.encoded[:5]
         f.seek(100)
         assert f.read(5) == server.encoded[100:105]
+    assert fs.cat_file(server.url, 100, 105) == server.encoded[100:105]
     assert headers == original
     assert all(h["X-Test"] == "preserved" for _, h in server.requests)
 

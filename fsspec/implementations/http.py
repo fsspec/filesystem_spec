@@ -443,6 +443,12 @@ class HTTPFileSystem(AsyncFileSystem):
             headers["Range"] = await self._process_limits(url, start, end)
             kw["headers"] = headers
         session = await self.set_session()
+        if ranged and not any(
+            k.lower() == "accept-encoding"
+            for k in (*headers, *getattr(session, "headers", ()))
+        ):
+            # the range of a compressed response counts compressed bytes
+            headers["Accept-Encoding"] = "identity"
 
         async def _once():
             async with session.get(self.encode_url(url), **kw) as r:

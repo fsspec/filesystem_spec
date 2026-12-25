@@ -296,6 +296,10 @@ Fixes
 - Request identity encoding for buffered HTTP range reads by default, while
   preserving explicitly configured request and session encodings (#1748).
 
+- Request identity encoding for byte ranges in HTTP ``cat_file`` and
+  ``cat_ranges``, which returned wrong bytes or failed when the server
+  compressed the response.
+
 - Avoid treating content-encoded transfer lengths as decoded file sizes in
   the synchronous HTTP filesystem.
 
