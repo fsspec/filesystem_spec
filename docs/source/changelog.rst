@@ -26,6 +26,8 @@ Enhancements
 
 Fixes
 
+- Preserve existing memory file contents when ``pipe_file`` rejects the input buffer.
+
 - Honor encoding, error handling and newline options in cached batch text reads,
   closing earlier readers if opening the batch fails.
 

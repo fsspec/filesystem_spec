@@ -953,11 +953,27 @@ def test_truncating_open_updates_existing_readers(m, mode):
     assert reader.read() == b"new"
 
 
-def test_pipe_updates_existing_reader(m):
+@pytest.mark.parametrize("replacement", [b"replacement", b"x", b""])
+def test_pipe_updates_existing_reader(m, replacement):
     m.pipe("file", b"old")
     reader = m.open("file", "rb")
-    m.pipe("file", b"replacement")
-    assert reader.read() == b"replacement"
+    m.pipe("file", replacement)
+    assert reader.read() == replacement
+
+
+@pytest.mark.parametrize(
+    "value, error", [("text", TypeError), (memoryview(b"data")[::2], BufferError)]
+)
+def test_failed_pipe_file_preserves_contents(m, value, error):
+    m.pipe_file("file", b"original")
+    modified = m.modified("file")
+    reader = m.open("file", "rb")
+    reader.seek(1)
+    with pytest.raises(error):
+        m.pipe_file("file", value)
+    assert m.cat_file("file") == b"original"
+    assert m.modified("file") == modified
+    assert reader.read() == b"riginal"
 
 
 def test_shared_handles_with_text_wrappers(m):

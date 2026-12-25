@@ -358,13 +358,13 @@ class MemoryFileSystem(AbstractFileSystem):
             if "x" in mode and self.exists(path):
                 raise FileExistsError
             if "w" in mode and path in self.store and not self._intrans:
-                # Truncate the same buffer so already-open handles see the change.
+                # Keep the shared buffer intact if write rejects the new data.
                 m = self.store[path]
                 with m._lock:
-                    m.truncate(0)
-                    if kwargs.get("data"):
-                        m.seek(0)
+                    m.seek(0)
+                    if kwargs.get("data") is not None:
                         m.write(kwargs["data"])
+                    m.truncate()
                 return _MemoryFileHandle(m, mode)
             m = MemoryFile(self, path, kwargs.get("data"))
             if not self._intrans:
