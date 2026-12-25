@@ -56,6 +56,15 @@ Fixes
   name form a pattern. To copy such a file by its literal name, pass both paths
   as lists, e.g. ``fs.copy(["/share/a[1].txt"], ["/share/b.txt"])``.
 
+- Raise ``OSError`` when an HTTP file is replaced on the server while it is
+  being read in blocks, instead of returning a mix of both versions. A file
+  counts as replaced only if every ``ETag`` and ``Last-Modified`` header known
+  from both responses differs. A replacement that keeps ``Last-Modified``, such
+  as one within the same second, is therefore not detected. Appending to a file
+  while it is read, or a server that varies both headers for an unchanged file,
+  now also causes this error; ``cache_type="all"`` avoids it by fetching the
+  file in one request.
+
 - Handle a single Path in the asynchronous methods like its string
   form, as the synchronous methods do
 

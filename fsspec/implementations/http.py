@@ -10,7 +10,13 @@ from urllib.parse import urlparse
 import aiohttp
 import yarl
 
-from fsspec.asyn import AbstractAsyncStreamedFile, AsyncFileSystem, sync, sync_wrapper
+from fsspec.asyn import (
+    AbstractAsyncStreamedFile,
+    AsyncFileSystem,
+    _run_coros_in_chunks,
+    sync,
+    sync_wrapper,
+)
 from fsspec.callbacks import DEFAULT_CALLBACK
 from fsspec.exceptions import FSTimeoutError
 from fsspec.spec import AbstractBufferedFile
@@ -848,6 +854,13 @@ class HTTPFile(AbstractBufferedFile):
         self.url = url
         self.session = session
         self.details = {"name": url, "size": size, "type": "file"}
+        if cache_type == "blockcache":
+            # by default, blocks come from fs.cat_ranges, which knows nothing of
+            # the version this file has been reading
+            cache_options = {
+                "multi_fetcher": self._fetch_ranges,
+                **(cache_options or {}),
+            }
         super().__init__(
             fs=fs,
             path=url,
@@ -901,6 +914,41 @@ class HTTPFile(AbstractBufferedFile):
 
     _fetch_all = sync_wrapper(async_fetch_all)
 
+    # ETag and Last-Modified of the version being read, once known
+    _validators = None
+
+    def _check_unchanged(self, headers, remember=False):
+        """Raise if a response describes another version than earlier blocks
+
+        A block counts as changed only if none of the validators known from both
+        responses match, because servers behind one address may disagree on the
+        ETag of the same file.
+        """
+        found = {
+            k: headers[k].removeprefix("W/")
+            for k in ("ETag", "Last-Modified")
+            if headers.get(k)
+        }
+        if self._validators is None:
+            if remember and found:
+                self._validators = found
+            return
+        shared = self._validators.keys() & found.keys()
+        if shared and all(self._validators[k] != found[k] for k in shared):
+            raise OSError(
+                f"{self.url} changed on the server while it was being read; "
+                "open it again to read the new version"
+            )
+
+    async def _async_fetch_ranges(self, ranges):
+        return await _run_coros_in_chunks(
+            [self.async_fetch_range(start, end) for start, end in ranges],
+            batch_size=self.fs.batch_size,
+            nofiles=True,
+        )
+
+    _fetch_ranges = sync_wrapper(_async_fetch_ranges)
+
     async def async_fetch_range(self, start, end):
         """Download a block of data
 
@@ -950,6 +998,10 @@ class HTTPFile(AbstractBufferedFile):
                     r.status, r.headers, start, end
                 )
 
+                if response_is_range or start == 0:
+                    # blocks of two versions must not be joined into one file
+                    self._check_unchanged(r.headers)
+
                 if response_is_range:
                     # partial content, as expected
                     out = await r.read()
@@ -985,6 +1037,8 @@ class HTTPFile(AbstractBufferedFile):
                         else:
                             break
                     out = b"".join(out)[: end - start]
+                # only now is this block going to be used
+                self._check_unchanged(r.headers, remember=True)
                 return out
 
         return await _with_retries(_once, self.fs, f"{self.url} ({headers['Range']})")
