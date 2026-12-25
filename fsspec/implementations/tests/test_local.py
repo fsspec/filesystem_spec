@@ -421,6 +421,26 @@ def test_globfind_dirs(tmpdir):
     )
 
 
+def test_glob_follows_symlinked_directory(tmp_path):
+    fs = LocalFileSystem()
+    target = tmp_path / "original" / "target_dir"
+    target.mkdir(parents=True)
+    (target / "example_file.txt").write_text("data")
+    new = tmp_path / "new"
+    new.mkdir()
+    link = new / "link"
+    try:
+        link.symlink_to(target, target_is_directory=True)
+    except OSError:
+        if WIN:
+            pytest.xfail("Ran on win without admin permissions")
+        else:
+            raise
+
+    pattern = make_path_posix(str(new / "*" / "example_file.txt"))
+    assert fs.glob(pattern) == [make_path_posix(str(link / "example_file.txt"))]
+
+
 def test_touch(tmpdir):
     import time
 

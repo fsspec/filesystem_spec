@@ -81,9 +81,9 @@ class LocalFileSystem(AbstractFileSystem):
             # scandir DirEntry
             out = path.stat(follow_symlinks=False)
             link = path.is_symlink()
-            if path.is_dir(follow_symlinks=False):
+            if path.is_dir(follow_symlinks=True):
                 t = "directory"
-            elif path.is_file(follow_symlinks=False):
+            elif path.is_file(follow_symlinks=True):
                 t = "file"
             else:
                 t = "other"
