@@ -1,8 +1,10 @@
 import io
 import os
 import random
+import re
 import sys
 import time
+from contextlib import nullcontext
 from pathlib import Path, PurePath
 from unittest.mock import Mock
 
@@ -21,6 +23,8 @@ from fsspec.utils import (
     merge_offset_ranges,
     mirror_from,
     other_paths,
+    parse_content_range_header,
+    range_response_window,
     read_block,
     seek_delimiter,
     setup_logging,
@@ -63,6 +67,7 @@ def test_read_block():
     assert read_block(f, 1, 1, delimiter=b"\n") == b""
     assert read_block(f, 1, 5, delimiter=b"\n") == b"456\n"
     assert read_block(f, 1, 8, delimiter=b"\n") == b"456\n789"
+    assert read_block(f, 1, None, delimiter=b"\n") == b"456\n789"
 
     for ols in [[(0, 3), (3, 3), (6, 3), (9, 2)], [(0, 4), (4, 4), (8, 4)]]:
         out = [read_block(f, o, l, b"\n") for o, l in ols]
@@ -192,6 +197,17 @@ def test_read_block_split_before():
         read_block(io.BytesIO(d), tlen - 30, 35, delimiter=b">", split_before=True)
         == b">foo99999\nFOOBAR99999\n"
     )
+
+
+@pytest.mark.parametrize("split_before", [False, True])
+def test_read_block_split_before_to_end(split_before):
+    data = b"123\n456\n789"
+    f = io.BytesIO(data)
+
+    expected = b"\n456\n789" if split_before else b"456\n789"
+    assert read_block(f, 1, None, b"\n", split_before) == expected
+    assert read_block(f, 1, len(data), b"\n", split_before) == expected
+    assert read_block(f, 0, None, b"\n", split_before) == data
 
 
 def test_seek_delimiter_endline():
@@ -453,6 +469,79 @@ def test_log():
 
     logger = setup_logging(logger_name="fsspec.test")
     assert logger.level == logging.DEBUG
+    with pytest.raises(ValueError, match="Provide either"):
+        setup_logging()
+
+
+def test_package_version(monkeypatch):
+    import importlib
+    from types import SimpleNamespace
+
+    name = "__fsspec_test_version__"
+    module = SimpleNamespace(__version__="1.2")
+    monkeypatch.setitem(sys.modules, name, module)
+    assert fsspec.utils.get_package_version_without_import(name) == "1.2"
+    del module.__version__
+    assert fsspec.utils.get_package_version_without_import(name) is None
+    monkeypatch.setattr(fsspec.utils, "version", lambda _: "2.0")
+    assert fsspec.utils.get_package_version_without_import(name) == "2.0"
+    monkeypatch.delitem(sys.modules, name)
+    monkeypatch.setattr(fsspec.utils, "version", Mock(side_effect=ImportError))
+    assert fsspec.utils.get_package_version_without_import(name) is None
+    module.__version__ = "1.2"
+    monkeypatch.setattr(importlib, "import_module", lambda _: module)
+    assert fsspec.utils.get_package_version_without_import(name) == "1.2"
+
+
+@pytest.mark.parametrize(
+    "header,expected",
+    [
+        ("bytes 2-4/10", (2, 4, 10)),
+        ("bytes 2-4/*", (2, 4, None)),
+        ("bytes */10", (None, None, 10)),
+        ("invalid", (None, None, None)),
+    ],
+)
+def test_content_range(header, expected):
+    assert parse_content_range_header({"Content-Range": header}) == expected
+
+
+@pytest.mark.parametrize(
+    "status,header,start,end,expected",
+    [
+        (206, {}, 2, 5, b"012345"),
+        (200, {}, None, 3, b"012"),
+        (200, {}, -2, None, b"45"),
+        (200, {}, -4, -1, b"234"),
+        (200, {"Content-Range": "bytes 0-5/6"}, 2, 4, None),
+        (200, {}, 2, 4, None),
+        (200, {}, 0, None, b"012345"),
+    ],
+)
+def test_range_response_window(status, header, start, end, expected):
+    if expected is None:
+        with pytest.raises(ValueError, match="support range requests"):
+            range_response_window(b"012345", status, header, start, end)
+    else:
+        assert range_response_window(b"012345", status, header, start, end) == expected
+
+
+@pytest.mark.parametrize(
+    "pattern,text,expected",
+    [
+        ("[a-c]", "b", True),
+        ("[z-a]", "z", False),
+        ("[a-c-e]", "-", True),
+        ("[a-c-]", "-", True),
+        ("[!a-c]", "z", True),
+        ("[^a]", "^", True),
+        ("[[]", "[", True),
+        ("[a&&b]", "&", True),
+        (r"[a\b]", "\\", True),
+    ],
+)
+def test_glob_character_classes(pattern, text, expected):
+    assert bool(re.fullmatch(glob_translate(pattern), text)) is expected
 
 
 @pytest.mark.parametrize(
@@ -763,6 +852,20 @@ def test_size():
     assert f.tell() == 0
 
 
+@pytest.mark.parametrize("fail", [False, True])
+def test_atomic_write(tmp_path, fail):
+    path = tmp_path / "data"
+    path.write_bytes(b"old")
+    with pytest.raises(ValueError) if fail else nullcontext():
+        with fsspec.utils.atomic_write(path) as stream:
+            stream.write(b"new")
+            assert path.read_bytes() == b"old"
+            if fail:
+                raise ValueError("abort")
+    assert path.read_bytes() == (b"old" if fail else b"new")
+    assert list(tmp_path.iterdir()) == [path]
+
+
 class _HasFspath:
     def __fspath__(self):
         return "foo"
@@ -859,3 +962,136 @@ def test_check_contained(root, path, contained):
     else:
         with pytest.raises(ValueError, match="outside the destination"):
             check_contained(root, [path])
+
+
+@pytest.mark.skipif(WIN, reason="Win32 collapses '..' before resolving links")
+def test_check_contained_resolves_symlinks_with_dotdot(tmp_path):
+    dest = tmp_path / "outer" / "dest"
+    deep = dest / "a" / "b" / "c"
+    deep.mkdir(parents=True)
+    link = deep / "link"
+    try:
+        link.symlink_to(dest, target_is_directory=True)
+    except (OSError, NotImplementedError) as exc:
+        pytest.skip(f"symlinks unavailable: {exc}")
+
+    # Resolves through `link` to tmp_path/outside.txt on POSIX.
+    outside = f"{dest}/a/b/c/link/../../outside.txt"
+    with pytest.raises(ValueError, match="outside the destination"):
+        check_contained(str(dest), [outside])
+
+    # Traversing the same symlink without climbing above `dest` remains valid,
+    # as does a non-symlink `..` segment that stays inside `dest`.
+    check_contained(
+        str(dest),
+        [f"{dest}/a/b/c/link/inside.txt", f"{dest}/a/b/../inside.txt"],
+    )
+
+
+def test_check_contained_preserves_outward_symlink_without_dotdot(tmp_path):
+    dest = tmp_path / "outer" / "dest"
+    dest.mkdir(parents=True)
+    external = tmp_path / "external"
+    external.mkdir()
+    link = dest / "linked"
+    try:
+        link.symlink_to(external, target_is_directory=True)
+    except (OSError, NotImplementedError) as exc:
+        pytest.skip(f"symlinks unavailable: {exc}")
+
+    # User-configured symlinks without ".." segments continue to work.
+    check_contained(str(dest), [f"{dest}/linked/inside.txt"])
+
+    # Combining an outward symlink with ".." is rejected.
+    if not WIN:
+        for escaped in (
+            f"{dest}/linked/../outside.txt",
+            f"{dest}/linked/sub/../inside.txt",
+            f"{dest}/a/../linked/inside.txt",
+        ):
+            with pytest.raises(ValueError, match="outside the destination"):
+                check_contained(str(dest), [escaped])
+
+        # A root containing `<symlink>/..` with a pre-collapsed path is also
+        # verified via realpath rather than matching `root_abs`.
+        real_parent = tmp_path / "real_parent"
+        (real_parent / "real_dest").mkdir(parents=True)
+        sym_dir = tmp_path / "sym_dir"
+        sym_dir.symlink_to(real_parent / "real_dest", target_is_directory=True)
+        with pytest.raises(ValueError, match="outside the destination"):
+            check_contained(
+                f"{sym_dir}/../other_dir", [f"{tmp_path}/other_dir/file.txt"]
+            )
+
+
+@pytest.mark.skipif(WIN, reason="Win32 collapses '..' before resolving links")
+def test_get_resolves_symlinks_in_containment(tmp_path, m):
+    dest = tmp_path / "outer" / "dest"
+    deep = dest / "a" / "b" / "c"
+    deep.mkdir(parents=True)
+    link = deep / "link"
+    try:
+        link.symlink_to(dest, target_is_directory=True)
+    except (OSError, NotImplementedError) as exc:
+        pytest.skip(f"symlinks unavailable: {exc}")
+
+    m.pipe_file("/src/a/b/c/link/../../outside.txt", b"data")
+    m.pipe_file("/src/ok.txt", b"ok")
+
+    with pytest.raises(ValueError, match="outside the destination"):
+        m.get("/src/", str(dest), recursive=True)
+
+    assert not (tmp_path / "outside.txt").exists()
+    assert not (dest / "ok.txt").exists()
+
+
+def test_check_contained_rejects_intermediate_escape(tmp_path, m):
+    dest = tmp_path / "outer" / "dest"
+    dest.mkdir(parents=True)
+
+    # A path that steps above `dest` and returns still creates the intermediate
+    # directory outside `dest` when passed to `os.makedirs`.
+    bouncing = f"{dest}/a/../../sibling/../dest/ok.txt"
+    with pytest.raises(ValueError, match="outside the destination"):
+        check_contained(str(dest), [bouncing])
+
+    m.pipe_file("/src/a/../../sibling/../dest/ok.txt", b"data")
+    m.pipe_file("/src/plain.txt", b"ok")
+
+    for kwargs in ({"recursive": True, "maxdepth": 10}, {}):
+        rpath = "/src/" if kwargs else "/src/**/*.txt"
+        with pytest.raises(ValueError, match="outside the destination"):
+            m.get(rpath, str(dest), **kwargs)
+        assert not (dest.parent / "sibling").exists()
+        assert not (dest / "plain.txt").exists()
+
+
+@pytest.mark.skipif(WIN, reason="Win32 collapses '..' before resolving links")
+def test_check_contained_rejects_intermediate_symlink_escape(tmp_path, m):
+    dest = tmp_path / "outer" / "dest"
+    deep = dest / "a" / "b" / "c"
+    deep.mkdir(parents=True)
+    link = deep / "link"
+    try:
+        link.symlink_to(dest, target_is_directory=True)
+    except (OSError, NotImplementedError) as exc:
+        pytest.skip(f"symlinks unavailable: {exc}")
+
+    # Traversing `link` followed by `..` leaves `dest` even if later segments
+    # re-enter `dest`.
+    bouncing = f"{dest}/a/b/c/link/../sibling/../dest/ok.txt"
+    with pytest.raises(ValueError, match="outside the destination"):
+        check_contained(str(dest), [bouncing])
+
+    # An in-tree `..` after the same symlink that never leaves `dest` remains valid.
+    check_contained(str(dest), [f"{dest}/a/b/c/link/sub/../inside.txt"])
+
+    m.pipe_file("/src/a/b/c/link/../sibling/../dest/ok.txt", b"data")
+    m.pipe_file("/src/plain.txt", b"ok")
+
+    for kwargs in ({"recursive": True, "maxdepth": 10}, {}):
+        rpath = "/src/" if kwargs else "/src/**/*.txt"
+        with pytest.raises(ValueError, match="outside the destination"):
+            m.get(rpath, str(dest), **kwargs)
+        assert not (dest.parent / "sibling").exists()
+        assert not (dest / "plain.txt").exists()
