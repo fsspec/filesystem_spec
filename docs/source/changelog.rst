@@ -24,6 +24,9 @@ Enhancements
   ``cat_ranges`` (all async ones) the runs are requested together through it
   (#1960)
 
+- Avoid copying a full block or fetching another range when iterating over
+  lines already buffered by the ``bytes`` or ``readahead`` cache.
+
 Fixes
 
 - Honor encoding, error handling and newline options in cached batch text reads,
