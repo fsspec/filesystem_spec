@@ -1731,8 +1731,8 @@ def test_cache_size(tmpdir, protocol):
     elif protocol != "simplecache":
         assert empty_cache_size < fs.cache_size() < single_file_cache_size
     else:
-        # simplecache never stores metadata
-        assert fs.cache_size() == single_file_cache_size
+        # simplecache never stores metadata, so nothing is left behind
+        assert fs.cache_size() == empty_cache_size
 
     # Completely remove cache
     fs.clear_cache()
@@ -2478,3 +2478,34 @@ def test_simplecache_pipe_file_create_mode(tmp_path):
     assert fs.cat_file("/pipe_mode/f") == b"replaced"
     fs.pipe_file("/pipe_mode/new", b"x", mode="create")
     assert fs.cat_file("/pipe_mode/new") == b"x"
+
+
+@pytest.mark.parametrize("protocol", ["simplecache", "filecache"])
+def test_pop_from_cache_reads_the_target_again(tmp_path, m, protocol):
+    m.pipe("/afile", b"old")
+    fs = fsspec.filesystem(
+        protocol, fs=m, cache_storage=str(tmp_path), skip_instance_cache=True
+    )
+    with fs.open("/afile") as f:
+        assert f.read() == b"old"
+    m.pipe("/afile", b"new")
+
+    fs.pop_from_cache("/afile")
+
+    with fs.open("/afile") as f:
+        assert f.read() == b"new"
+    fs.pop_from_cache("/not-cached")
+
+
+def test_simplecache_pop_from_cache_keeps_readonly_locations(tmp_path, m):
+    m.pipe("/afile", b"data")
+    readonly, writable = tmp_path / "readonly", tmp_path / "writable"
+    fsspec.filesystem("simplecache", fs=m, cache_storage=str(readonly)).cat("/afile")
+    fs = fsspec.filesystem(
+        "simplecache", fs=m, cache_storage=[str(readonly), str(writable)]
+    )
+
+    with pytest.raises(PermissionError, match="last, writable cache location"):
+        fs.pop_from_cache("/afile")
+
+    assert len(list(readonly.iterdir())) == 1
