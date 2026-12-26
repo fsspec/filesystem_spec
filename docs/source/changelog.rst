@@ -26,6 +26,8 @@ Enhancements
 
 Fixes
 
+- ``pop_from_cache`` on ``simplecache`` now deletes the local copy, so the next
+  read fetches the file from the target again.
 - Honor encoding, error handling and newline options in cached batch text reads,
   closing earlier readers if opening the batch fails.
 

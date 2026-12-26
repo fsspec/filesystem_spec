@@ -2509,3 +2509,20 @@ def test_simplecache_pop_from_cache_keeps_readonly_locations(tmp_path, m):
         fs.pop_from_cache("/afile")
 
     assert len(list(readonly.iterdir())) == 1
+
+
+@pytest.mark.parametrize("protocol", ["simplecache", "filecache"])
+def test_pop_from_cache_ignores_a_path_without_a_name(tmp_path, m, protocol):
+    m.pipe("/afile", b"data")
+    fs = fsspec.filesystem(
+        protocol,
+        fs=m,
+        cache_storage=str(tmp_path),
+        same_names=True,
+        skip_instance_cache=True,
+    )
+    fs.cat("/afile")
+
+    fs.pop_from_cache("/")
+
+    assert (tmp_path / "afile").exists()

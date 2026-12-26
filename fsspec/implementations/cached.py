@@ -1080,7 +1080,9 @@ class SimpleCacheFileSystem(WholeFileCacheFileSystem):
         """
         path = self._strip_protocol(path)
         fn = self._check_file(path)
-        if fn is None:
+        if fn is None or os.path.isdir(fn):
+            # with same_names, a path with an empty basename maps to the
+            # cache directory itself
             return
         if fn != os.path.join(self.storage[-1], self._mapper(path)):
             raise PermissionError(
