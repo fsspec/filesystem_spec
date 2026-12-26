@@ -111,11 +111,15 @@ class SnappyFile(AbstractBufferedFile):
         import snappy
 
         super().__init__(
-            fs=None, path="snappy", mode=mode.strip("b") + "b", size=999999999, **kwargs
+            fs=None, path="snappy", mode=mode.strip("b") + "b", size=0, **kwargs
         )
         self.infile = infile
         if "r" in mode:
             self.codec = snappy.StreamDecompressor()
+            # not known before the whole stream has been decompressed
+            self.size = None
+            # decompressed bytes that have not been read yet
+            self.pending = bytearray()
         else:
             self.codec = snappy.StreamCompressor()
 
@@ -131,10 +135,38 @@ class SnappyFile(AbstractBufferedFile):
     def seekable(self):
         return False
 
-    def _fetch_range(self, start, end):
-        """Get the specified set of bytes from remote"""
-        data = self.infile.read(end - start)
-        return self.codec.decompress(data)
+    def _decompress_block(self):
+        """Add another block to ``pending``, returns False at the end of the stream"""
+        data = self.infile.read(self.blocksize)
+        self.pending += self.codec.decompress(data) if data else b""
+        return bool(data)
+
+    def read(self, length=-1):
+        """Read ``length`` decompressed bytes, or all that is left if negative"""
+        length = -1 if length is None else int(length)
+        if self.mode != "rb":
+            raise ValueError("File not in read mode")
+        if self.closed:
+            raise ValueError("I/O operation on closed file.")
+        while length < 0 or len(self.pending) < length:
+            if not self._decompress_block():
+                length = len(self.pending)
+                break
+        out = bytes(self.pending[:length])
+        del self.pending[:length]
+        self.loc += len(out)
+        return out
+
+    def readuntil(self, char=b"\n", blocks=None):
+        # the base class seeks back to the end of the match
+        self.read(0)  # check that the file can be read
+        start = 0
+        while (found := self.pending.find(char, start)) == -1:
+            # char can begin in this block and end in the next one
+            start = max(len(self.pending) - len(char) + 1, 0)
+            if not self._decompress_block():
+                return self.read()
+        return self.read(found + len(char))
 
 
 try:

@@ -1,3 +1,4 @@
+import io
 import pathlib
 import sys
 
@@ -172,3 +173,48 @@ def test_snappy_compression(tmpdir):
         str(tmp_path / "out.snappy"), mode="rt", compression="snappy"
     ) as infile:
         assert infile.read() == tdat
+
+
+def test_snappy_read_more_than_a_gigabyte():
+    """The size of the contents is only known at the end of the stream"""
+    snappy = pytest.importorskip("snappy")
+    codec = snappy.StreamCompressor()
+    first, other = codec.compress(bytes(2**16)), codec.compress(bytes(2**16))
+    n_chunks = 2**14 + 1  # 1 GiB, and one more chunk
+
+    total = 0
+    with compr["snappy"](io.BytesIO(first + other * (n_chunks - 1)), "rb") as f:
+        while data := f.read(2**24):
+            total += len(data)
+        assert f.tell() == total
+    assert total == n_chunks * 2**16
+
+
+@pytest.mark.parametrize("block_size", [16, None])
+def test_snappy_read_lines(block_size):
+    snappy = pytest.importorskip("snappy")
+    lines = [b"%d\n" % i * (i % 5 + 1) for i in range(100)]
+    lines = b"".join(lines).splitlines(keepends=True) + [b"no newline"]
+    codec = snappy.StreamCompressor()
+    # chunks do not end where the lines end
+    contents = b"".join(lines)
+    compressed = b"".join(
+        codec.compress(contents[i : i + 7]) for i in range(0, len(contents), 7)
+    )
+
+    def snappy_file():
+        return compr["snappy"](io.BytesIO(compressed), "rb", block_size=block_size)
+
+    with snappy_file() as f:
+        assert list(f) == lines
+        assert f.readline() == b""
+    with snappy_file() as f:
+        assert f.readline() == lines[0]
+        assert f.tell() == len(lines[0])
+        assert f.read(3) == contents[2:5]
+        assert f.readuntil(b"7\n7") == contents[5 : contents.index(b"7\n7") + 3]
+        assert f.read() == contents[contents.index(b"7\n7") + 3 :]
+    with pytest.raises(ValueError, match="closed"):
+        f.readline()
+    with pytest.raises(ValueError, match="not in read mode"):
+        compr["snappy"](io.BytesIO(), "wb").readline()
