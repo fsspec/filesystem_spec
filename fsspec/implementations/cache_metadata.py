@@ -121,7 +121,7 @@ class CacheMetadata:
         """
         expired_files = []
         for path, detail in self.cached_files[-1].copy().items():
-            if time.time() - detail["time"] > expiry_time:
+            if time.time() - detail["time"] >= expiry_time:
                 fn = detail.get("fn", "")
                 if not fn:
                     raise RuntimeError(

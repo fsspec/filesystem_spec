@@ -1061,9 +1061,11 @@ class SimpleCacheFileSystem(WholeFileCacheFileSystem):
         with os.scandir(self.storage[-1]) as entries:
             for entry in entries:
                 try:
-                    if (
-                        entry.is_file(follow_symlinks=False)
-                        and entry.stat(follow_symlinks=False).st_mtime < cutoff
+                    # a new file's mtime can be equal to, or rounded to just
+                    # after, the current time; zero must still remove it
+                    if entry.is_file(follow_symlinks=False) and (
+                        expiry_time == 0
+                        or entry.stat(follow_symlinks=False).st_mtime < cutoff
                     ):
                         os.remove(entry.path)
                 except FileNotFoundError:

@@ -329,6 +329,9 @@ Fixes
   response has a ``Content-Encoding``, as already done for ``Content-Length``.
 - Accept a list of paths in ``WebHDFS.rm``, as the base ``rm`` does.
 
+- Clear every cached file in ``clear_expired_cache(0)``, also files cached within the same
+  tick of the coarse Windows clock.
+
 
 2026.9.0
 --------
