@@ -148,12 +148,17 @@ class SnappyFile(AbstractBufferedFile):
             raise ValueError("File not in read mode")
         if self.closed:
             raise ValueError("I/O operation on closed file.")
-        while length < 0 or len(self.pending) < length:
-            if not self._decompress_block():
-                length = len(self.pending)
-                break
-        out = bytes(self.pending[:length])
-        del self.pending[:length]
+        if length < 0:
+            # all in one go, this needs less memory than adding up the blocks
+            out = self.codec.decompress(self.infile.read())
+            if self.pending:
+                out = bytes(self.pending) + out
+                self.pending.clear()
+        else:
+            while len(self.pending) < length and self._decompress_block():
+                pass
+            out = bytes(self.pending[:length])
+            del self.pending[:length]
         self.loc += len(out)
         return out
 
