@@ -2324,6 +2324,34 @@ def test_clear_expired_cache_accepts_zero(tmp_path):
     assert not fs._check_file(path)
 
 
+@pytest.mark.parametrize("protocol", ["filecache", "simplecache"])
+def test_clear_expired_cache_zero_within_one_clock_tick(
+    tmp_path, monkeypatch, protocol
+):
+    # the clock moves in steps of about 16 ms on Windows before Python 3.13, so
+    # an entry can be cached and cleared at the same time.time()
+    now = 1_700_000_000
+    monkeypatch.setattr(time, "time", lambda: now)
+    source = tmp_path / "data"
+    source.write_bytes(b"data")
+    fs = fsspec.filesystem(
+        protocol,
+        target_protocol="file",
+        cache_storage=str(tmp_path / "cache"),
+        skip_instance_cache=True,
+    )
+    path = fs._strip_protocol(str(source))
+    assert fs.cat(path) == b"data"
+    assert fs._check_file(path)
+    for cached in (tmp_path / "cache").iterdir():
+        # simplecache goes by mtime, which may be rounded to just after "now"
+        os.utime(cached, (now, now + 0.5))
+
+    fs.clear_expired_cache(0)
+
+    assert not fs._check_file(path)
+
+
 def test_clear_expired_cache_honours_disabled_expiry(tmp_path):
     # __init__: "expiry_time ... Set to falsy to prevent expiry."
     fs, path = _filecache_with_one_entry(tmp_path, expiry_time=0)
