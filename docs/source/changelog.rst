@@ -4,6 +4,12 @@ Changelog
 Dev
 ---
 
+Fixes
+
+- ``LocalFileSystem.mv`` of a file to a path with a trailing slash now moves
+  the file into that directory. Before, a destination that did not exist
+  became a file with the name of the directory.
+
 Enhancements
 
 - Strip the protocol from ``LocalFileSystem`` paths without building every
