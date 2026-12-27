@@ -135,7 +135,12 @@ class GistFileSystem(AbstractFileSystem):
         # The default infer_storage_options can handle gist://username:token@id/file
         # or gist://id/file, but let's ensure we handle a normal usage too.
         # We'll just strip the protocol prefix if it exists.
+        is_url = path.startswith("gist://")
         path = infer_storage_options(path).get("path", path)
+        if is_url:
+            # gist://<id>/<sha>/<file>: the revision is an argument of the
+            # filesystem, not part of the file's name
+            path = path.rsplit("/", 1)[-1]
         return path.lstrip("/")
 
     @staticmethod
@@ -145,6 +150,7 @@ class GistFileSystem(AbstractFileSystem):
         For example:
           gist://:TOKEN@<gist_id>/file.txt
           gist://username:TOKEN@<gist_id>/file.txt
+          gist://<gist_id>/<sha>/file.txt
         """
         so = infer_storage_options(path)
         out = {}
