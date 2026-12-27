@@ -142,6 +142,35 @@ def test_blockcache_runs_keep_the_file_request_options(encoded_range_server):
     assert all(h["Accept-Encoding"] == "identity" for h in ranged)
 
 
+@pytest.mark.asyncio
+async def test_blockcache_failed_range_closes_queued_reads():
+    from inspect import CORO_CLOSED, getcoroutinestate
+
+    from fsspec.implementations.http import HTTPFile
+
+    started = []
+    reads = []
+
+    async def read(start, end):
+        started.append(start)
+        raise OSError("range failed")
+
+    def fetch(start, end):
+        coro = read(start, end)
+        reads.append(coro)
+        return coro
+
+    file = SimpleNamespace(fs=SimpleNamespace(batch_size=1), async_fetch_range=fetch)
+    try:
+        with pytest.raises(OSError, match="range failed"):
+            await HTTPFile.async_fetch_ranges(file, [(0, 4), (8, 12), (16, 20)])
+        assert started == [0]
+        assert all(getcoroutinestate(c) == CORO_CLOSED for c in reads)
+    finally:
+        for coro in reads:
+            coro.close()
+
+
 @pytest.mark.parametrize("batch_size", [1, 2])
 def test_blockcache_runs_respect_batch_size(
     encoded_range_server, monkeypatch, batch_size

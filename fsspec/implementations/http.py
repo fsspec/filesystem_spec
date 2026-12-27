@@ -999,11 +999,17 @@ class HTTPFile(AbstractBufferedFile):
 
     async def async_fetch_ranges(self, ranges):
         """Download several blocks of data concurrently, at most batch_size at once"""
-        return await _run_coros_in_chunks(
-            [self.async_fetch_range(start, end) for start, end in ranges],
-            batch_size=self.fs.batch_size,
-            nofiles=True,
-        )
+        coros = [self.async_fetch_range(start, end) for start, end in ranges]
+        try:
+            return await _run_coros_in_chunks(
+                coros, batch_size=self.fs.batch_size, nofiles=True
+            )
+        except Exception:
+            # The scheduler drains submitted tasks on a failed read. Close
+            # the remaining coroutines without starting any more requests.
+            for coro in coros:
+                coro.close()
+            raise
 
     _fetch_ranges = sync_wrapper(async_fetch_ranges)
 
