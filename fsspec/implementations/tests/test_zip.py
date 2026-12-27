@@ -634,10 +634,14 @@ def test_find_prefix_respects_component_boundaries_and_separator_aliases():
         "part/train/deeper/b.jsonl": b"b",
         "part/training/c.jsonl": b"c",
         "part/../keep.jsonl": b"d",
+        "part\\legacy\\e.jsonl": b"e",
     }
     with tempzip(files) as z:
         fs = ZipFileSystem(z)
         try:
+            assert fs.find("/", maxdepth=1) == []
+            assert fs.find("part", maxdepth=1) == []
+            assert len(fs.find("part/legacy", maxdepth=1)) == 1
             assert fs.find("part\\train\\", maxdepth=1) == ["part/train/a.jsonl"]
             result = fs.find("zip:///part//./train", detail=True, withdirs=True)
             assert set(result) == {

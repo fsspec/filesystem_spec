@@ -65,6 +65,8 @@ Fixes
 
 - Raise ``IsADirectoryError`` when opening an explicit ZIP directory entry.
 
+- Respect ``maxdepth`` in ``ZipFileSystem.find`` for member names with backslashes.
+
 - Escape reserved URL characters in Jupyter filesystem paths so filenames
   containing ``#``, ``?`` or percent escapes are read and changed literally.
 

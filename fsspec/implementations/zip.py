@@ -217,11 +217,18 @@ class ZipFileSystem(AbstractArchiveFileSystem):
             result[path] = self.dir_cache[path]
             return result if detail else [path]
 
+        path_depth = normalized.count("/") + bool(normalized)
         for file_path, file_info in self.dir_cache.items():
-            if normalized:
+            if normalized or maxdepth:
                 # Ordinary cache keys are already normalized by _get_dirs().
                 candidate = find_path(file_path) if "\\" in file_path else file_path
-                if candidate != normalized and not candidate.startswith(prefix):
+                if (
+                    normalized
+                    and candidate != normalized
+                    and not candidate.startswith(prefix)
+                ):
+                    continue
+                if maxdepth and candidate.count("/") >= maxdepth + path_depth:
                     continue
 
             if file_info["type"] == "directory":
@@ -232,9 +239,4 @@ class ZipFileSystem(AbstractArchiveFileSystem):
             if file_path not in result:
                 result[file_path] = file_info if detail else None
 
-        if maxdepth:
-            path_depth = normalized.count("/") + bool(normalized)
-            result = {
-                k: v for k, v in result.items() if k.count("/") < maxdepth + path_depth
-            }
         return result if detail else sorted(result)
