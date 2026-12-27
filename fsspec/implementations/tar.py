@@ -1,5 +1,8 @@
 import logging
 import tarfile
+from dataclasses import dataclass, field
+from os import PathLike
+from typing import BinaryIO
 
 import fsspec
 from fsspec.archive import AbstractArchiveFileSystem
@@ -11,6 +14,15 @@ typemap = {b"0": "file", b"5": "directory"}
 logger = logging.getLogger("tar")
 
 
+@dataclass(frozen=True, kw_only=True)
+class TarFileSystemOptions:
+    fo: str | PathLike | BinaryIO = field(default="", repr=False)
+    index_store: str | None = None
+    target_options: dict | None = field(default=None, repr=False)
+    target_protocol: str | None = None
+    compression: str | None = None
+
+
 class TarFileSystem(AbstractArchiveFileSystem):
     """Compressed Tar archives as a file-system (read-only)
 
@@ -18,6 +30,7 @@ class TarFileSystem(AbstractArchiveFileSystem):
     tar.gz, tar.bz2, tar.xz
     """
 
+    storage_options_type = TarFileSystemOptions
     root_marker = ""
     protocol = "tar"
     cachable = False

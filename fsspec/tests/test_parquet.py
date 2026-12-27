@@ -66,7 +66,12 @@ def test_open_parquet_file(
     if range_index:
         df = df.reset_index(drop=True)
         df.index.name = "myindex"
-    df.to_parquet(path)
+    # Fastparquet cannot read the list column in PyArrow's v2 data pages
+    # (https://github.com/dask/fastparquet/issues/1014).
+    if engine == "fastparquet" and pq is not None:
+        df.to_parquet(path, engine="pyarrow", data_page_version="1.0")
+    else:
+        df.to_parquet(path)
 
     # "Traditional read" (without `open_parquet_file`)
     expect = pd.read_parquet(path, columns=columns, engine=engine)

@@ -1,10 +1,16 @@
 import base64
 import io
 import re
+from dataclasses import dataclass
 from urllib.parse import unquote_to_bytes
 
 from fsspec import AbstractFileSystem
 from fsspec.utils import stringify_path
+
+
+@dataclass(frozen=True, kw_only=True)
+class DataFileSystemOptions:
+    """The data protocol has no backend-specific options."""
 
 
 class DataFileSystem(AbstractFileSystem):
@@ -21,6 +27,7 @@ class DataFileSystem(AbstractFileSystem):
     See https://developer.mozilla.org/en-US/docs/Web/HTTP/Basics_of_HTTP/Data_URLs
     """
 
+    storage_options_type = DataFileSystemOptions
     protocol = "data"
 
     def __init__(self, **kwargs):

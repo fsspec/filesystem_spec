@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import base64
 import urllib
+from dataclasses import dataclass, field
 
 import requests
 from requests.adapters import HTTPAdapter, Retry
@@ -24,11 +25,19 @@ class DatabricksException(Exception):
         self.details = details
 
 
+@dataclass(frozen=True, kw_only=True)
+class DatabricksFileSystemOptions:
+    instance: str
+    token: str = field(repr=False)
+
+
 class DatabricksFileSystem(AbstractFileSystem):
     """
     Get access to the Databricks filesystem implementation over HTTP.
     Can be used inside and outside of a databricks cluster.
     """
+
+    storage_options_type = DatabricksFileSystemOptions
 
     def __init__(self, instance, token, **kwargs):
         """

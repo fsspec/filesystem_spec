@@ -8,6 +8,9 @@ from ctypes import (
     cast,
     create_string_buffer,
 )
+from dataclasses import dataclass, field
+from os import PathLike
+from typing import BinaryIO
 
 import libarchive
 import libarchive.ffi as ffi
@@ -69,6 +72,15 @@ def custom_reader(file, format_name="all", filter_name="all", block_size=ffi.pag
         yield libarchive.read.ArchiveRead(archive_p)
 
 
+@dataclass(frozen=True, kw_only=True)
+class LibArchiveFileSystemOptions:
+    fo: str | PathLike | BinaryIO = field(default="", repr=False)
+    mode: str = "r"
+    target_protocol: str | None = None
+    target_options: dict | None = field(default=None, repr=False)
+    block_size: int | None = DEFAULT_BLOCK_SIZE
+
+
 class LibArchiveFileSystem(AbstractArchiveFileSystem):
     """Compressed archives as a file-system (read-only)
 
@@ -87,6 +99,7 @@ class LibArchiveFileSystem(AbstractArchiveFileSystem):
     platform). See libarchive documentation for details.
     """
 
+    storage_options_type = LibArchiveFileSystemOptions
     root_marker = ""
     protocol = "libarchive"
     cachable = False

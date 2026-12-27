@@ -5,6 +5,7 @@ import logging
 import os
 import types
 import uuid
+from dataclasses import dataclass
 from stat import S_ISDIR, S_ISLNK
 
 import paramiko
@@ -142,6 +143,14 @@ def _resolve_host_key_policy(policy, known_hosts=None):
     )
 
 
+@dataclass(frozen=True, kw_only=True)
+class SFTPFileSystemOptions:
+    host: str
+    known_hosts: str | None = None
+    host_key_policy: str | None = None
+    temppath: str = "/tmp"
+
+
 class SFTPFileSystem(AbstractFileSystem):
     """Files over SFTP/SSH
 
@@ -152,6 +161,7 @@ class SFTPFileSystem(AbstractFileSystem):
     to be absolute.
     """
 
+    storage_options_type = SFTPFileSystemOptions
     protocol = "sftp", "ssh"
 
     def __init__(self, host, *, known_hosts=None, host_key_policy=None, **ssh_kwargs):

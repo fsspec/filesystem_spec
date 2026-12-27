@@ -7,7 +7,9 @@ import shutil
 import tempfile
 import time
 import uuid
+from collections.abc import Callable
 from contextlib import suppress
+from dataclasses import dataclass, field
 from datetime import datetime
 from urllib.parse import quote
 
@@ -17,6 +19,22 @@ from ..spec import AbstractBufferedFile, AbstractFileSystem
 from ..utils import infer_storage_options, tokenize
 
 logger = logging.getLogger("webhdfs")
+
+
+@dataclass(frozen=True, kw_only=True)
+class WebHDFSOptions:
+    host: str
+    port: int = 50070
+    kerberos: bool = False
+    token: str | None = field(default=None, repr=False)
+    user: str | None = None
+    password: str | None = field(default=None, repr=False)
+    proxy_to: str | None = None
+    kerb_kwargs: dict | None = field(default=None, repr=False)
+    data_proxy: dict | Callable | None = None
+    use_https: bool = False
+    session_cert: str | tuple[str, str] | None = field(default=None, repr=False)
+    session_verify: bool | str | None = True
 
 
 class WebHDFS(AbstractFileSystem):
@@ -41,6 +59,7 @@ class WebHDFS(AbstractFileSystem):
 
     """
 
+    storage_options_type = WebHDFSOptions
     tempdir = str(tempfile.gettempdir())
     protocol = "webhdfs", "webHDFS"
 

@@ -1,5 +1,6 @@
 import base64
 import re
+from dataclasses import dataclass, field
 from urllib.parse import quote
 
 import requests
@@ -17,6 +18,16 @@ def _github_names(url, timeout, **kwargs):
         names.extend(item["name"] for item in response.json())
         url = response.links.get("next", {}).get("url")
     return names
+
+
+@dataclass(frozen=True, kw_only=True)
+class GithubFileSystemOptions:
+    org: str
+    repo: str
+    sha: str | None = None
+    username: str | None = None
+    token: str | None = field(default=None, repr=False)
+    timeout: float | tuple[float, float] | None = None
 
 
 class GithubFileSystem(AbstractFileSystem):
@@ -47,6 +58,7 @@ class GithubFileSystem(AbstractFileSystem):
     at https://github.com/settings/tokens
     """
 
+    storage_options_type = GithubFileSystemOptions
     url = "https://api.github.com/repos/{org}/{repo}/git/trees/{sha}"
     content_url = "https://api.github.com/repos/{org}/{repo}/contents/{path}?ref={sha}"
     protocol = "github"

@@ -6,6 +6,7 @@ import os.path as osp
 import shutil
 import stat
 import tempfile
+from dataclasses import dataclass
 from functools import lru_cache
 
 from fsspec.compression import compr
@@ -15,6 +16,11 @@ from fsspec.utils import isfilelike, stringify_path
 from ..spec import AbstractFileSystem, _read_range
 
 logger = logging.getLogger("fsspec.local")
+
+
+@dataclass(frozen=True, kw_only=True)
+class LocalFileSystemOptions:
+    auto_mkdir: bool = False
 
 
 class LocalFileSystem(AbstractFileSystem):
@@ -28,6 +34,7 @@ class LocalFileSystem(AbstractFileSystem):
         code.
     """
 
+    storage_options_type = LocalFileSystemOptions
     root_marker = "/"
     protocol = "file", "local"
     local_file = True

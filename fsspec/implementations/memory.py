@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from errno import ENOTEMPTY
 from io import BufferedIOBase, BytesIO, UnsupportedOperation
@@ -13,6 +14,11 @@ from fsspec.implementations.local import LocalFileSystem
 from fsspec.utils import stringify_path, tokenize
 
 logger = logging.getLogger("fsspec.memoryfs")
+
+
+@dataclass(frozen=True, kw_only=True)
+class MemoryFileSystemOptions:
+    global_store: bool = True
 
 
 class MemoryFileSystem(AbstractFileSystem):
@@ -37,6 +43,7 @@ class MemoryFileSystem(AbstractFileSystem):
     that view and already-open handles continue to refer to the old buffer.
     """
 
+    storage_options_type = MemoryFileSystemOptions
     store: dict[str, Any] = {}  # shared by default
     pseudo_dirs = [""]  # shared by default
     protocol = "memory"

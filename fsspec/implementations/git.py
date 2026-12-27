@@ -1,4 +1,5 @@
 import os
+from dataclasses import dataclass, field
 
 import pygit2
 
@@ -7,12 +8,20 @@ from fsspec.spec import AbstractFileSystem
 from .memory import MemoryFile
 
 
+@dataclass(frozen=True, kw_only=True)
+class GitFileSystemOptions:
+    path: str | os.PathLike | None = None
+    fo: str | os.PathLike | None = field(default=None, repr=False)
+    ref: str | None = None
+
+
 class GitFileSystem(AbstractFileSystem):
     """Browse the files of a local git repo at any hash/tag/branch
 
     (experimental backend)
     """
 
+    storage_options_type = GitFileSystemOptions
     root_marker = ""
     cachable = True
 

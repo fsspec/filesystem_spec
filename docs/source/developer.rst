@@ -97,6 +97,67 @@ That is, new backends must register themselves on import
 (``register_implementation``) or post a PR to the ``fsspec`` repo
 asking to be included in ``fsspec.registry.known_implementations``.
 
+Backend storage options
+~~~~~~~~~~~~~~~~~~~~~~~
+
+Use the filesystem class to inspect its options before opening a connection.
+For example, a form can display the default FTP port and mark the host as
+required without contacting a server.
+
+.. code-block:: python
+
+    from dataclasses import MISSING, fields
+    import fsspec
+
+    cls = fsspec.get_filesystem_class("ftp")
+    model = cls.storage_options_type
+    options = {field.name: field for field in fields(model)}
+    assert options["host"].default is MISSING
+    assert options["port"].default == 21
+
+    kwargs = {"host": "example.org", "tls": True}
+    model(**kwargs)  # check required and unexpected keyword names
+
+The bundled filesystems use keyword-only dataclasses. Their annotations
+describe expected values. Standard dataclasses do not check value types.
+The filesystem constructor still checks combinations of options and may
+resolve defaults from configuration, a URL or the environment.
+
+Pass the original keywords to the filesystem as usual. Expanding all model
+defaults into the call could override configured values. Shared fsspec
+arguments such as ``max_paths`` and arbitrary arguments forwarded to a client
+library are outside the model. The instance's ``storage_options`` dictionary
+still records the keyword arguments used to reconstruct it. Both models and
+dictionaries can contain credentials.
+
+To publish options for a backend, set ``storage_options_type`` on its class.
+
+.. code-block:: python
+
+    from dataclasses import dataclass
+    from fsspec import AbstractFileSystem
+
+    @dataclass(frozen=True, kw_only=True)
+    class ExampleFileSystemOptions:
+        host: str
+        port: int = 9000
+
+    class ExampleFileSystem(AbstractFileSystem):
+        storage_options_type = ExampleFileSystemOptions
+
+        def __init__(self, host, port=9000, **kwargs):
+            super().__init__(**kwargs)
+            self.host = host
+            self.port = port
+
+A backend can use its own model, such as a Pydantic class, and validate
+options in its constructor. The default ``None`` means the backend supplies
+no model. A model with no fields means the backend takes no specific options.
+If a subclass changes the options it accepts, override the inherited model
+or set it to ``None``. For third-party implementations, use
+``getattr(cls, "storage_options_type", None)`` and check the model type
+before using dataclass-specific utilities.
+
 Implementing async
 ~~~~~~~~~~~~~~~~~~
 

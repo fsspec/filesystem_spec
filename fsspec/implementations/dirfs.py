@@ -1,4 +1,6 @@
-from .. import filesystem
+from dataclasses import dataclass, field
+
+from .. import AbstractFileSystem, filesystem
 from ..asyn import AsyncFileSystem
 from ..utils import _escapes_root, stringify_path
 from .asyn_wrapper import AsyncFileSystemWrapper
@@ -23,6 +25,15 @@ def _resolves_dotdot(fs):
             return isinstance(fs, LocalFileSystem)
 
 
+@dataclass(frozen=True, kw_only=True)
+class DirFileSystemOptions:
+    path: str | None = None
+    fs: AbstractFileSystem | None = field(default=None, repr=False)
+    fo: str | None = field(default=None, repr=False)
+    target_protocol: str | None = None
+    target_options: dict | None = field(default=None, repr=False)
+
+
 class DirFileSystem(AsyncFileSystem, ChainedFileSystem):
     """Directory prefix filesystem
 
@@ -31,6 +42,7 @@ class DirFileSystem(AsyncFileSystem, ChainedFileSystem):
     delegates everything to the wrapped filesystem.
     """
 
+    storage_options_type = DirFileSystemOptions
     protocol = "dir"
 
     def __init__(

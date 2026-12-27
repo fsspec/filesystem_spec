@@ -1,6 +1,7 @@
 import asyncio
 import functools
 import inspect
+from dataclasses import dataclass, field
 
 import fsspec
 from fsspec.asyn import AsyncFileSystem, running_async
@@ -37,6 +38,16 @@ def async_wrapper(func, obj=None, semaphore=None):
     return wrapper
 
 
+@dataclass(frozen=True, kw_only=True)
+class AsyncFileSystemWrapperOptions:
+    fs: fsspec.AbstractFileSystem | None = field(default=None, repr=False)
+    asynchronous: bool | None = None
+    target_protocol: str | None = None
+    target_options: dict | None = field(default=None, repr=False)
+    semaphore: asyncio.Semaphore | None = None
+    max_concurrent_tasks: int | None = None
+
+
 class AsyncFileSystemWrapper(AsyncFileSystem, ChainedFileSystem):
     """
     A wrapper class to convert a synchronous filesystem into an asynchronous one.
@@ -50,6 +61,7 @@ class AsyncFileSystemWrapper(AsyncFileSystem, ChainedFileSystem):
         The synchronous filesystem instance to wrap.
     """
 
+    storage_options_type = AsyncFileSystemWrapperOptions
     protocol = "asyncwrapper", "async_wrapper"
     cachable = False
 
@@ -89,7 +101,7 @@ class AsyncFileSystemWrapper(AsyncFileSystem, ChainedFileSystem):
         """
         Wrap all synchronous methods of the underlying filesystem with asynchronous versions.
         """
-        excluded_methods = {"open"}
+        excluded_methods = {"open", "storage_options_type"}
         for method_name in dir(self.sync_fs):
             if method_name.startswith("_") or method_name in excluded_methods:
                 continue
@@ -128,6 +140,8 @@ class AsyncFileSystemWrapper(AsyncFileSystem, ChainedFileSystem):
         """
 
         class GeneratedAsyncFileSystemWrapper(cls):
+            storage_options_type = getattr(sync_fs_class, "storage_options_type", None)
+
             def __init__(self, *args, **kwargs):
                 sync_fs = sync_fs_class(*args, **kwargs)
                 super().__init__(sync_fs)

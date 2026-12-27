@@ -4,7 +4,9 @@ import logging
 import random
 import re
 import weakref
+from collections.abc import Callable, Container
 from copy import copy
+from dataclasses import dataclass, field
 from urllib.parse import urlparse
 
 import aiohttp
@@ -156,6 +158,25 @@ async def get_client(**kwargs):
     return aiohttp.ClientSession(**kwargs)
 
 
+@dataclass(frozen=True, kw_only=True)
+class HTTPFileSystemOptions:
+    simple_links: bool = True
+    block_size: int | None = None
+    same_scheme: bool = True
+    size_policy: str | None = None
+    cache_type: str = "bytes"
+    cache_options: dict | None = field(default=None, repr=False)
+    asynchronous: bool = False
+    loop: asyncio.AbstractEventLoop | None = None
+    client_kwargs: dict | None = field(default=None, repr=False)
+    get_client: Callable = get_client
+    encoded: bool = False
+    retries: int = 3
+    retry_wait: float = 1.0
+    retry_statuses: Container[int] | None = None
+    retry_exceptions: type[Exception] | tuple[type[Exception], ...] | None = None
+
+
 class HTTPFileSystem(AsyncFileSystem):
     """
     Simple File-System for fetching data via HTTP(S)
@@ -172,6 +193,7 @@ class HTTPFileSystem(AsyncFileSystem):
     forwarding credentials such as API keys to another host.
     """
 
+    storage_options_type = HTTPFileSystemOptions
     protocol = ("http", "https")
     sep = "/"
 

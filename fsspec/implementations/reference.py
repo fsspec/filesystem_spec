@@ -1,5 +1,6 @@
 import base64
 import collections
+import dataclasses
 import io
 import itertools
 import logging
@@ -10,7 +11,7 @@ from itertools import chain
 from typing import TYPE_CHECKING, Literal
 
 import fsspec.core
-from fsspec.spec import AbstractBufferedFile
+from fsspec.spec import AbstractBufferedFile, AbstractFileSystem
 
 try:
     import ujson as json
@@ -633,6 +634,23 @@ class LazyReferenceMapper(collections.abc.MutableMapping):
             yield field + "/" + ".".join([str(c) for c in ind])
 
 
+@dataclasses.dataclass(frozen=True, kw_only=True)
+class ReferenceFileSystemOptions:
+    fo: str | dict = dataclasses.field(repr=False)
+    target: str | None = dataclasses.field(default=None, repr=False)
+    ref_storage_args: dict | None = dataclasses.field(default=None, repr=False)
+    target_protocol: str | None = None
+    target_options: dict | None = dataclasses.field(default=None, repr=False)
+    remote_protocol: str | None = None
+    remote_options: dict | None = dataclasses.field(default=None, repr=False)
+    fs: AbstractFileSystem | dict | None = dataclasses.field(default=None, repr=False)
+    template_overrides: dict | None = dataclasses.field(default=None, repr=False)
+    simple_templates: bool = True
+    max_gap: int = 64_000
+    max_block: int = 256_000_000
+    cache_size: int = 128
+
+
 class ReferenceFileSystem(AsyncFileSystem):
     """View byte ranges of some other file as a file system
     Initial version: single file system target, which must support
@@ -651,6 +669,7 @@ class ReferenceFileSystem(AsyncFileSystem):
         which is the safe option.
     """
 
+    storage_options_type = ReferenceFileSystemOptions
     protocol = "reference"
     cachable = False
 

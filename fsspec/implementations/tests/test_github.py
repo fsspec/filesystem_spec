@@ -37,12 +37,11 @@ def test_github_open_large_file():
 def test_github_open_lfs_file():
     # test opening a git-lfs tracked file
     with fsspec.open(
-        "github://cBioPortal:datahub@55cd360"
-        "/public/acc_2019/data_gene_panel_matrix.txt",
+        "github://actions:checkout@c31ea53e3dcfe10e3cda3764d73db91824e12ab0/lfs-file.bin",
         block_size=0,
         **AUTH,
     ) as f:
-        assert f.read(19) == b"SAMPLE_ID\tmutations"
+        assert f.read() == b"hello\n"
 
 
 def test_github_cat():

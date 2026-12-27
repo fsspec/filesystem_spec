@@ -135,3 +135,15 @@ def test_apply(clean_conf):
     assert fs.auto_mkdir == "test"
     fs = fsspec.filesystem("file", auto_mkdir=True)
     assert fs.auto_mkdir is True
+
+
+def test_storage_options_type(clean_conf):
+    cls = fsspec.get_filesystem_class("file")
+    conf["file"] = {"auto_mkdir": True}
+    assert cls.storage_options_type().auto_mkdir is False
+    fs = fsspec.filesystem("file", max_paths=2)
+    assert fs.auto_mkdir is True
+    assert fs.dircache.max_paths == 2
+    assert type(fs.storage_options) is dict
+    assert fs.storage_options == {"max_paths": 2, "auto_mkdir": True}
+    assert fs is cls(max_paths=2)

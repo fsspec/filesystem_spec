@@ -2,13 +2,13 @@
 
 import configparser
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import aiohttp
 from aiohttp import hdrs
 
 from ..utils import stringify_path
-from .http import HTTPFileSystem
+from .http import HTTPFileSystem, HTTPFileSystemOptions
 
 DOWNLOAD_URL = "https://archive.org/download/"
 AUTH_DOMAIN = ".archive.org"
@@ -121,6 +121,13 @@ def authorized_request_class(
     return AuthorizedRequest
 
 
+@dataclass(frozen=True, kw_only=True)
+class InternetArchiveFileSystemOptions(HTTPFileSystemOptions):
+    access_key: str | None = field(default=None, repr=False)
+    secret_key: str | None = field(default=None, repr=False)
+    config_file: str | None = None
+
+
 class InternetArchiveFileSystem(HTTPFileSystem):
     """Files in Internet Archive items, addressed as ``ia://<item>/<filename>``.
 
@@ -152,6 +159,7 @@ class InternetArchiveFileSystem(HTTPFileSystem):
         Passed to ``HTTPFileSystem``.
     """
 
+    storage_options_type = InternetArchiveFileSystemOptions
     protocol = "ia"
     download_url = DOWNLOAD_URL
     auth_domain = AUTH_DOMAIN

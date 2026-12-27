@@ -1,8 +1,20 @@
+from dataclasses import dataclass, field
+
 import requests
 
 from ..spec import AbstractFileSystem
 from ..utils import infer_storage_options
 from .memory import MemoryFile
+
+
+@dataclass(frozen=True, kw_only=True)
+class GistFileSystemOptions:
+    gist_id: str
+    filenames: list[str] | None = None
+    sha: str | None = None
+    username: str | None = None
+    token: str | None = field(default=None, repr=False)
+    timeout: float | tuple[float, float] | None = None
 
 
 class GistFileSystem(AbstractFileSystem):
@@ -33,6 +45,7 @@ class GistFileSystem(AbstractFileSystem):
         metadata or reading ("opening") a file.
     """
 
+    storage_options_type = GistFileSystemOptions
     protocol = "gist"
     gist_url = "https://api.github.com/gists/{gist_id}"
     gist_rev_url = "https://api.github.com/gists/{gist_id}/{sha}"

@@ -2,6 +2,7 @@ import os
 import ssl
 import uuid
 import warnings
+from dataclasses import dataclass, field
 from ftplib import FTP, FTP_TLS, Error, error_perm
 from typing import Any
 
@@ -40,9 +41,25 @@ class ImplicitFTPTLS(FTP_TLS):
         self._sock = value
 
 
+@dataclass(frozen=True, kw_only=True)
+class FTPFileSystemOptions:
+    host: str
+    port: int = 21
+    username: str | None = None
+    password: str | None = field(default=None, repr=False)
+    acct: str | None = field(default=None, repr=False)
+    block_size: int | None = None
+    tempdir: str | None = None
+    timeout: float | None = 30
+    encoding: str = "utf-8"
+    tls: bool | str = False
+    ssl_context: ssl.SSLContext | None = None
+
+
 class FTPFileSystem(AbstractFileSystem):
     """A filesystem over classic FTP"""
 
+    storage_options_type = FTPFileSystemOptions
     root_marker = "/"
     cachable = False
     protocol = "ftp"
