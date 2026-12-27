@@ -1071,6 +1071,30 @@ class SimpleCacheFileSystem(WholeFileCacheFileSystem):
                     pass
         self._cache_size = None
 
+    def pop_from_cache(self, path):
+        """Remove cached version of given file
+
+        Deletes local copy of the given (remote) path. If it is found in a cache
+        location which is not the last, it is assumed to be read-only, and
+        raises PermissionError
+        """
+        path = self._strip_protocol(path)
+        fn = self._check_file(path)
+        if fn is None or os.path.isdir(fn):
+            # with same_names, a path with an empty basename maps to the
+            # cache directory itself
+            return
+        if fn != os.path.join(self.storage[-1], self._mapper(path)):
+            raise PermissionError(
+                "Can only delete cached file in last, writable cache location"
+            )
+        try:
+            os.remove(fn)
+        except FileNotFoundError:
+            # Another process may be using the same simple cache.
+            pass
+        self._cache_size = None
+
     async def _check_file_async(self, path):
         return self._check_file(path)  # existence-based, no remote I/O
 
