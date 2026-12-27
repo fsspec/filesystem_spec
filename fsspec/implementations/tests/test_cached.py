@@ -2232,6 +2232,22 @@ def test_whole_file_cache_cat_file_negative(tmp_path, protocol):
 
 
 @pytest.mark.parametrize("protocol", ["simplecache", "filecache"])
+def test_whole_file_cache_cat_range(tmp_path, protocol):
+    m = fsspec.filesystem("memory")
+    m.pipe({"/catr/one": b"0123456789", "/catr/two": b"abcdefghij"})
+    fs = fsspec.filesystem(
+        protocol, target_protocol="memory", cache_storage=str(tmp_path)
+    )
+    for _ in range(2):  # downloaded, then from the cache
+        for start, end in [(2, 5), (-3, None), (None, -7), (8, 100)]:
+            for path in ["/catr/one", ["/catr/one", "/catr/two"]]:
+                expected = m.cat(path, start=start, end=end)
+                assert fs.cat(path, start=start, end=end) == expected
+    # a range read must not truncate the cached copy
+    assert fs.cat("/catr/one") == b"0123456789"
+
+
+@pytest.mark.parametrize("protocol", ["simplecache", "filecache"])
 def test_whole_file_cache_read_block(tmp_path, protocol):
     # `read_block` clamps against the file length, which likewise must not
     # rely on a `.size` attribute the plain local file lacks.
