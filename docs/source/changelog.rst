@@ -26,7 +26,7 @@ Enhancements
 
 Fixes
 
-- Honour ``start`` and ``end`` in ``cat`` on ``filecache`` and ``simplecache``,
+- Honor ``start`` and ``end`` in ``cat`` on ``filecache`` and ``simplecache``,
   which returned the whole file.
 
 - Honor encoding, error handling and newline options in cached batch text reads,
