@@ -24,7 +24,7 @@ from fsspec.implementations.cache_mapper import create_cache_mapper
 from fsspec.implementations.cache_metadata import CacheMetadata
 from fsspec.implementations.chained import ChainedFileSystem
 from fsspec.implementations.local import LocalFileSystem
-from fsspec.spec import AbstractBufferedFile, AbstractFileSystem
+from fsspec.spec import AbstractBufferedFile, AbstractFileSystem, _read_range
 from fsspec.transaction import Transaction
 from fsspec.utils import infer_compression
 
@@ -832,7 +832,7 @@ class WholeFileCacheFileSystem(CachingFileSystem):
         callback.set_size(len(paths))
         for p, fn in zip(paths, fns):
             with open(fn, "rb") as f:
-                out[p] = f.read()
+                out[p] = _read_range(f, kwargs.get("start"), kwargs.get("end"))
             callback.relative_update(1)
         if isinstance(path, str) and len(paths) == 1 and recursive is False:
             out = out[paths[0]]
