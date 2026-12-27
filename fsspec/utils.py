@@ -1032,6 +1032,31 @@ def glob_translate(pat):
     return rf"(?s:{res})\Z"
 
 
+def _glob_pruner(pattern):
+    """Match directory components at fixed depths before the first globstar."""
+    matches = {}
+    for level, part in enumerate(pattern.split("/")[:-1]):
+        if part == "**":
+            break
+        if part != "*":
+            matches[level] = re.compile(glob_translate(part)).match
+
+    if not matches:
+        return None
+
+    def prune(root, parent, dirs):
+        relative = parent.removeprefix(root).strip("/")
+        level = relative.count("/") + 1 if relative else 0
+        match = matches.get(level)
+        if match is not None:
+            # A top-down walk recurses only into the entries left in dirs.
+            for name in list(dirs):
+                if not match(name):
+                    del dirs[name]
+
+    return prune
+
+
 try:
     PyBytes_FromStringAndSize = ctypes.pythonapi.PyBytes_FromStringAndSize
     PyBytes_FromStringAndSize.argtypes = (ctypes.c_void_p, ctypes.c_ssize_t)

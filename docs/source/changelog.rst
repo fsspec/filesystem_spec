@@ -6,6 +6,9 @@ Dev
 
 Enhancements
 
+- Skip directories that cannot match a glob when walking a filesystem,
+  avoiding unnecessary listings and errors from inaccessible sibling directories.
+
 - Strip the protocol from ``LocalFileSystem`` paths without building every
   prefix on each call, so ``ls`` and other local path operations are faster.
 
