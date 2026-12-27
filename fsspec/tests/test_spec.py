@@ -1076,6 +1076,24 @@ def test_buffered_file_len(m, content):
             len(stream)
 
 
+def test_in_transaction(m):
+    assert m.in_transaction is False
+    assert m._transaction is None
+    with pytest.raises(AttributeError):
+        m.in_transaction = True
+
+    transaction = m.transaction
+    assert m.in_transaction is False
+    with transaction:
+        assert m.in_transaction is True
+    assert m.in_transaction is False
+
+    assert m.start_transaction() is m.transaction
+    assert m.in_transaction is True
+    assert m.end_transaction() is None
+    assert m.in_transaction is False
+
+
 def test_tree(m):
     m.pipe(
         {

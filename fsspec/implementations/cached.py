@@ -575,9 +575,9 @@ class CachingFileSystem(ChainedFileSystem):
             # fall through to delegate to the wrapped filesystem below
         if item in ["__reduce_ex__"]:
             raise AttributeError
-        if item in ["transaction"]:
-            # property
-            return type(self).transaction.__get__(self)
+        if item in {"transaction", "in_transaction"}:
+            # The cache has its own transaction.
+            return super().__getattribute__(item)
         if item in {"_cache", "transaction_type", "protocol"}:
             # class attributes
             return getattr(type(self), item)
