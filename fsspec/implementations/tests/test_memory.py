@@ -972,6 +972,44 @@ def test_shared_handles_with_text_wrappers(m):
         assert writer.tell() == 3
 
 
+@pytest.mark.parametrize("global_store", [False, True])
+@pytest.mark.parametrize("mode", ["r+b", "rb+"])
+@pytest.mark.parametrize("operation", ["write", "truncate"])
+@pytest.mark.parametrize("rollback", [False, True])
+def test_transaction_update_existing_file(global_store, mode, operation, rollback):
+    fs = MemoryFileSystem(global_store=global_store, skip_instance_cache=True)
+    path = "/transaction-update"
+    original = b"original"
+    fs.pipe_file(path, original)
+    reader = fs.open(path, "rb")
+    created = fs.created(path)
+    modified = fs.modified(path)
+    try:
+        with pytest.raises(RuntimeError) if rollback else nullcontext():
+            with fs.transaction:
+                with fs.open(path, mode) as writer:
+                    writer.seek(2)
+                    if operation == "write":
+                        writer.write(b"NEW")
+                        expected = b"orNEWnal"
+                    else:
+                        writer.truncate()
+                        expected = b"or"
+                    writer.seek(0)
+                    assert writer.read() == expected
+                assert fs.cat_file(path) == original
+                assert reader.getvalue() == original
+                assert fs.created(path) == created
+                assert fs.modified(path) == modified
+                if rollback:
+                    raise RuntimeError("discard transaction")
+        assert fs.cat_file(path) == (original if rollback else expected)
+        assert fs.created(path) == created
+        assert reader.read() == original
+    finally:
+        fs.rm_file(path)
+
+
 @pytest.mark.parametrize("mode", ["ab", "wb"])
 @pytest.mark.parametrize("rollback", [False, True])
 def test_transaction_does_not_publish_to_open_reader(m, mode, rollback):

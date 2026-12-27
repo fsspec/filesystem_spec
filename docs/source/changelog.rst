@@ -26,6 +26,9 @@ Enhancements
 
 Fixes
 
+- Keep memory file update writes and truncations private until a transaction
+  commits, so rolling back does not change the stored file.
+
 - Honor encoding, error handling and newline options in cached batch text reads,
   closing earlier readers if opening the batch fails.
 
