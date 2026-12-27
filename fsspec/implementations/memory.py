@@ -340,11 +340,15 @@ class MemoryFileSystem(AbstractFileSystem):
         if mode in ["rb", "ab", "r+b", "a+b"]:
             if path in self.store:
                 f = self.store[path]
-                if self._intrans and "a" in mode:
-                    # append to a copy so the store is unchanged until commit
+                if self._intrans and mode != "rb":
+                    # Write to a copy so the store is unchanged until commit.
                     f = MemoryFile(self, path, f.getvalue())
                     f.created = self.store[path].created
-                return _MemoryFileHandle(f, mode)
+                handle = _MemoryFileHandle(f, mode)
+                if self._intrans and mode == "r+b":
+                    # The base open() does not enlist modes containing "r".
+                    self.transaction.files.append(handle)
+                return handle
             elif "a" in mode:
                 # append modes create the file if it does not exist, matching
                 # builtin open() and LocalFileSystem
