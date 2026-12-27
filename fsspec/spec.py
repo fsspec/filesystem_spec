@@ -336,6 +336,11 @@ class AbstractFileSystem(metaclass=_Cached):
         return cls()
 
     @property
+    def in_transaction(self) -> bool:
+        """Whether a write transaction is active on this filesystem."""
+        return self._intrans
+
+    @property
     def transaction(self):
         """A context within which files are committed together upon exit
 

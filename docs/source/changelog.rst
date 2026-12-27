@@ -6,6 +6,9 @@ Dev
 
 Enhancements
 
+- Expose the current transaction state through the read-only
+  ``AbstractFileSystem.in_transaction`` property (#684).
+
 - Strip the protocol from ``LocalFileSystem`` paths without building every
   prefix on each call, so ``ls`` and other local path operations are faster.
 

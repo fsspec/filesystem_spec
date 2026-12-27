@@ -1772,6 +1772,8 @@ def test_write_transaction(tmpdir, m, monkeypatch):
     tmpdir = str(tmpdir)
     fs, _ = fsspec.core.url_to_fs("simplecache::memory://", cache_storage=tmpdir)
     with fs.transaction:
+        assert fs.in_transaction
+        assert not m.in_transaction
         fs.pipe("myfile", b"1")
         fs.pipe("otherfile", b"2")
         fs.pipe("deep/dir/otherfile", b"3")
@@ -1806,7 +1808,7 @@ def test_write_transaction_abort(tmp_path, m, existing, writes, mode):
                     f.write(b"aborted")
             raise RuntimeError("abort transaction")
 
-    assert not fs._intrans
+    assert not fs.in_transaction
     assert fs._transaction is None
     assert not list(tmp_path.iterdir())
     fresh = fsspec.filesystem(

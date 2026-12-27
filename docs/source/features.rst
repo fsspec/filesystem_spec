@@ -136,6 +136,10 @@ Here, files 1 and 2 do not get moved to the target location until the transactio
 If the context finishes due to an (uncaught) exception, then the files are discarded and the
 file target locations untouched.
 
+The read-only property ``fs.in_transaction`` is ``True`` inside the context or
+between calls to ``fs.start_transaction()`` and ``fs.end_transaction()``.
+Reading it does not create a transaction.
+
 The class :func:`fsspec.spec.Transaction` allows for fine-tuning of the operation, and every
 ``fsspec`` instance has an instance of this as an attribute ``.transaction`` to give access.
 
