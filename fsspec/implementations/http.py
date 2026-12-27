@@ -10,7 +10,13 @@ from urllib.parse import urlparse
 import aiohttp
 import yarl
 
-from fsspec.asyn import AbstractAsyncStreamedFile, AsyncFileSystem, sync, sync_wrapper
+from fsspec.asyn import (
+    AbstractAsyncStreamedFile,
+    AsyncFileSystem,
+    _run_coros_in_chunks,
+    sync,
+    sync_wrapper,
+)
 from fsspec.callbacks import DEFAULT_CALLBACK
 from fsspec.exceptions import FSTimeoutError
 from fsspec.spec import AbstractBufferedFile
@@ -990,6 +996,22 @@ class HTTPFile(AbstractBufferedFile):
         return await _with_retries(_once, self.fs, f"{self.url} ({headers['Range']})")
 
     _fetch_range = sync_wrapper(async_fetch_range)
+
+    async def async_fetch_ranges(self, ranges):
+        """Download several blocks of data concurrently, at most batch_size at once"""
+        coros = [self.async_fetch_range(start, end) for start, end in ranges]
+        try:
+            return await _run_coros_in_chunks(
+                coros, batch_size=self.fs.batch_size, nofiles=True
+            )
+        except (Exception, asyncio.CancelledError):
+            # The scheduler drains submitted tasks on failure or cancellation. Close
+            # the remaining coroutines without starting any more requests.
+            for coro in coros:
+                coro.close()
+            raise
+
+    _fetch_ranges = sync_wrapper(async_fetch_ranges)
 
 
 magic_check = re.compile("([*[])")
