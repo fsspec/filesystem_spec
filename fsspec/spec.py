@@ -17,6 +17,7 @@ from .config import apply_config, conf
 from .dircache import DirCache
 from .transaction import Transaction
 from .utils import (
+    _glob_pruner,
     _unstrip_protocol,
     check_contained,
     glob_translate,
@@ -601,7 +602,10 @@ class AbstractFileSystem(metaclass=_Cached):
         if withdirs and path != "" and self.isdir(path):
             out[path] = self.info(path)
 
-        for _, dirs, files in self.walk(path, maxdepth, detail=True, **kwargs):
+        prune = kwargs.pop("_glob_prune", None)
+        for parent, dirs, files in self.walk(path, maxdepth, detail=True, **kwargs):
+            if prune is not None and dirs:
+                prune(path, parent, dirs)
             if withdirs:
                 files.update(dirs)
             out.update({info["name"]: info for name, info in files.items()})
@@ -736,6 +740,9 @@ class AbstractFileSystem(metaclass=_Cached):
             else:
                 depth = None
 
+        # Keep the pruning callback local to the default, walk-based find.
+        if getattr(self.find, "__func__", None) is AbstractFileSystem.find:
+            kwargs["_glob_prune"] = _glob_pruner(path[len(root) :])
         allpaths = self.find(
             root, maxdepth=depth, withdirs=withdirs, detail=True, **kwargs
         )

@@ -2017,6 +2017,29 @@ def test_glob_posix_rules(path, expected, glob_fs):
         assert info == glob_fs[name]
 
 
+def test_glob_prunes_unmatched_subdirectories(glob_fs, mocker):
+    ls = mocker.spy(glob_fs, "ls")
+    name = "test0/test1/test2/test0.json"
+    assert glob_fs.glob("test[0]/test1/test?/*.json", detail=True) == {
+        name: glob_fs[name]
+    }
+    assert [call.args[0] for call in ls.call_args_list] == [
+        "",
+        "test0",
+        "test0/test1",
+        "test0/test1/test2",
+    ]
+
+
+def test_glob_preserves_custom_find(glob_fs, mocker):
+    name = "test0/test0.json"
+    find = mocker.patch.object(glob_fs, "find", return_value={name: glob_fs[name]})
+    assert glob_fs.glob("t*/*.json", refresh=False) == [name]
+    find.assert_called_once_with(
+        "", maxdepth=2, withdirs=True, detail=True, refresh=False
+    )
+
+
 @pytest.fixture(scope="function")
 def tmpfs(tmpdir):
     get_files(tmpdir)
@@ -2148,3 +2171,10 @@ def test_walk_on_error_reaches_subdirectories():
         ("top/readable", [], []),
     ]
     assert [str(exc) for exc in handled] == ["no access to top/locked"]
+
+
+def test_glob_prunes_before_globstar():
+    fs = UnreadableSubdirFS()
+    assert fs.glob("t*/read*/**", on_error="raise") == ["top/readable"]
+    with pytest.raises(PermissionError, match="top/locked"):
+        fs.glob("t*/l*/**", on_error="raise")

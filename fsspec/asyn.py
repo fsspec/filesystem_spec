@@ -20,6 +20,7 @@ from .exceptions import FSTimeoutError
 from .implementations.local import LocalFileSystem, make_path_posix, trailing_sep
 from .spec import AbstractBufferedFile, AbstractFileSystem
 from .utils import (
+    _glob_pruner,
     check_contained,
     glob_translate,
     is_exception,
@@ -1057,6 +1058,10 @@ class AsyncFileSystem(AbstractFileSystem):
         # gcsfs, s3fs and adlfs can filter server-side up to the first wildcard.
         if prefix:
             kwargs["prefix"] = prefix
+
+        # Keep the pruning callback local to the default, walk-based find.
+        if getattr(self._find, "__func__", None) is AsyncFileSystem._find:
+            kwargs["_glob_prune"] = _glob_pruner(path[len(root) :])
         allpaths = await self._find(
             root, maxdepth=depth, withdirs=withdirs, detail=True, **kwargs
         )
@@ -1100,8 +1105,12 @@ class AsyncFileSystem(AbstractFileSystem):
         if withdirs and path != "" and await self._isdir(path):
             out[path] = await self._info(path)
 
-        # async for?
-        async for _, dirs, files in self._walk(path, maxdepth, detail=True, **kwargs):
+        prune = kwargs.pop("_glob_prune", None)
+        async for parent, dirs, files in self._walk(
+            path, maxdepth, detail=True, **kwargs
+        ):
+            if prune is not None and dirs:
+                prune(path, parent, dirs)
             if withdirs:
                 files.update(dirs)
             out.update({info["name"]: info for name, info in files.items()})

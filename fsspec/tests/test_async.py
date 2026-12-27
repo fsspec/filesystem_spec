@@ -881,3 +881,11 @@ def test_failed_call_is_freed_without_gc():
     finally:
         if was_enabled:
             gc.enable()
+
+
+@pytest.mark.asyncio
+async def test_async_glob_prunes_before_globstar():
+    fs = UnreadableAsyncSubdirFS()
+    assert await fs._glob("t*/read*/**", on_error="raise") == ["top/readable"]
+    with pytest.raises(PermissionError, match="top/locked"):
+        await fs._glob("t*/l*/**", on_error="raise")
