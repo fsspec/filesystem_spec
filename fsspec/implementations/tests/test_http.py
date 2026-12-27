@@ -171,6 +171,54 @@ async def test_blockcache_failed_range_closes_queued_reads():
             coro.close()
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cancel_caller", [True, False])
+async def test_blockcache_cancel_drains_range_reads(cancel_caller):
+    from inspect import CORO_CLOSED, CORO_CREATED, getcoroutinestate
+
+    from fsspec.implementations.http import HTTPFile
+
+    both_started = asyncio.Event()
+    release = asyncio.Event()
+    active = set()
+    reads = []
+
+    async def read(start, end):
+        active.add(start)
+        try:
+            if len(active) == 2:
+                both_started.set()
+            await both_started.wait()
+            if not cancel_caller and start == 0:
+                raise asyncio.CancelledError
+            await release.wait()
+        finally:
+            active.remove(start)
+
+    def fetch(start, end):
+        coro = read(start, end)
+        reads.append(coro)
+        return coro
+
+    file = SimpleNamespace(fs=SimpleNamespace(batch_size=2), async_fetch_range=fetch)
+    ranges = [(0, 1), (2, 3), (4, 5)]
+    task = asyncio.create_task(HTTPFile.async_fetch_ranges(file, ranges))
+    try:
+        await asyncio.wait_for(both_started.wait(), 5)
+        if cancel_caller:
+            task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task, 5)
+        assert not active
+        assert all(getcoroutinestate(c) == CORO_CLOSED for c in reads)
+    finally:
+        release.set()
+        await asyncio.gather(task, return_exceptions=True)
+        for coro in reads:
+            if getcoroutinestate(coro) == CORO_CREATED:
+                coro.close()
+
+
 @pytest.mark.parametrize("batch_size", [1, 2])
 def test_blockcache_runs_respect_batch_size(
     encoded_range_server, monkeypatch, batch_size

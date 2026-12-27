@@ -426,15 +426,24 @@ async def _run_coros_in_chunks(
         if not pending:
             break
 
-        done, pending = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
+        try:
+            done, pending = await asyncio.wait(
+                pending, return_when=asyncio.FIRST_COMPLETED
+            )
+        except asyncio.CancelledError:
+            # Cancelling asyncio.wait does not cancel the tasks it watches.
+            for task in pending:
+                task.cancel()
+            await asyncio.gather(*pending, return_exceptions=True)
+            raise
         first_exc = None
         while done:
             task = done.pop()
             try:
                 result, k = await task
                 results[k] = result
-            except Exception as exc:
-                if first_exc is None:
+            except (Exception, asyncio.CancelledError) as exc:
+                if first_exc is None or isinstance(exc, asyncio.CancelledError):
                     first_exc = exc
 
         if first_exc is not None:

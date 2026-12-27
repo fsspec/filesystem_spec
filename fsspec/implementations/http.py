@@ -1004,8 +1004,8 @@ class HTTPFile(AbstractBufferedFile):
             return await _run_coros_in_chunks(
                 coros, batch_size=self.fs.batch_size, nofiles=True
             )
-        except Exception:
-            # The scheduler drains submitted tasks on a failed read. Close
+        except (Exception, asyncio.CancelledError):
+            # The scheduler drains submitted tasks on failure or cancellation. Close
             # the remaining coroutines without starting any more requests.
             for coro in coros:
                 coro.close()
