@@ -6,6 +6,7 @@ pytest.importorskip("requests")
 
 import requests
 
+import fsspec
 from fsspec.implementations.gist import GistFileSystem
 
 
@@ -14,7 +15,10 @@ def gist(monkeypatch):
     def get(url, **kwargs):
         response = requests.Response()
         response.status_code = 200
-        if url == "https://api.github.com/gists/example":
+        if url in (
+            "https://api.github.com/gists/example",
+            "https://api.github.com/gists/example/abc123",
+        ):
             response._content = json.dumps(
                 {
                     "files": {
@@ -45,3 +49,19 @@ def test_cat_ranges(gist, path, bounds, expected):
         assert result == {"data.txt": expected}
     else:
         assert result == expected
+
+
+@pytest.mark.parametrize(
+    "url", ["gist://example/data.txt", "gist://example/abc123/data.txt"]
+)
+def test_open_url(gist, url):
+    with fsspec.open(url, skip_instance_cache=True) as f:
+        assert f.read() == b"abcdef"
+
+
+def test_revision_url_without_file(gist):
+    fs, path = fsspec.url_to_fs("gist://example/abc123/", skip_instance_cache=True)
+    assert fs.sha == "abc123"
+    assert fs.ls(path) == ["data.txt"]
+    with pytest.raises(FileNotFoundError):
+        fs.cat("other/data.txt")
