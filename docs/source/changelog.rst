@@ -26,6 +26,11 @@ Enhancements
 
 Fixes
 
+- Resolve the ``cls`` key of ``from_json``/``from_dict`` among the already
+  imported classes, falling back to the implementation registered for
+  ``protocol``, so a serialized filesystem no longer names a module for fsspec
+  to import.
+
 - Honor encoding, error handling and newline options in cached batch text reads,
   closing earlier readers if opening the batch fails.
 
