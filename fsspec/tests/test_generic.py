@@ -810,3 +810,42 @@ def test_rsync_keeps_destination_files_when_copy_fails(m, tmp_path):
     with pytest.raises(OSError):
         rsync("memory:///source", destination.as_uri(), delete_missing=True)
     assert extra.read_bytes() == b"keep if copy fails"
+
+
+@pytest.mark.parametrize("paired", [False, True])
+def test_get_mixed_backends(server, opts_fs, tmp_path, paired):
+    from fsspec.callbacks import Callback
+
+    sources = ["optsrequired://afile", server.realfile]
+    targets = [tmp_path / "afile", tmp_path / "realfile"]
+    callback = Callback()
+    dest = [str(p) for p in targets] if paired else str(tmp_path)
+    opts_fs.download(sources, dest, callback=callback, batch_size=2)
+    assert [p.read_bytes() for p in targets] == [b"hello", data]
+    assert callback.value == callback.size == 2
+
+
+@pytest.mark.asyncio
+async def test_get_sync_backend(opts_fs, tmp_path, monkeypatch):
+    import threading
+
+    loop_thread = threading.get_ident()
+    original = _OptionsRequiredFS.get_file
+
+    def get_file(self, rpath, lpath, **kwargs):
+        assert threading.get_ident() != loop_thread
+        return original(self, rpath, lpath, **kwargs)
+
+    monkeypatch.setattr(_OptionsRequiredFS, "get_file", get_file)
+    with pytest.raises(FileNotFoundError):
+        await opts_fs._get_file("optsrequired://missing", str(tmp_path / "out"))
+
+
+def test_get_preserves_backend_alias(tmp_path, monkeypatch):
+    source = tmp_path / "asset"
+    source.write_bytes(b"local data")
+    url = source.as_uri().replace("file://", "local://", 1)
+    monkeypatch.setattr(fsspec.generic, "_generic_fs", {"local": LocalFileSystem()})
+    fs = GenericFileSystem(default_method="generic")
+    fs.get([url], str(tmp_path / "out"))
+    assert (tmp_path / "out" / "asset").read_bytes() == b"local data"

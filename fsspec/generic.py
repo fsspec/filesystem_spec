@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import inspect
 import logging
 import os
@@ -329,9 +330,17 @@ class GenericFileSystem(AsyncFileSystem):
         return fs.unstrip_protocol(fs._parent(path))
 
     def _strip_protocol(self, path):
+        if isinstance(path, list):
+            return [self._strip_protocol(p) for p in path]
         # normalization only
         fs = _resolve_fs(path, self.method, storage_options=self.st_opts)
-        return fs.unstrip_protocol(fs._strip_protocol(path))
+        normalized = fs.unstrip_protocol(fs._strip_protocol(path))
+        # Aliases can select different instances or storage options.
+        protocol, _ = split_protocol(path)
+        canonical, name = split_protocol(normalized)
+        if protocol and canonical and protocol != canonical:
+            return f"{protocol}://{name}"
+        return normalized
 
     async def _find(self, path, maxdepth=None, withdirs=False, detail=False, **kwargs):
         fs = _resolve_fs(path, self.method, storage_options=self.st_opts)
@@ -392,6 +401,14 @@ class GenericFileSystem(AsyncFileSystem):
             return await fs._cat_file(url, **kwargs)
         else:
             return fs.cat_file(url, **kwargs)
+
+    async def _get_file(self, rpath, lpath, callback=DEFAULT_CALLBACK, **kwargs):
+        fs = _resolve_fs(rpath, self.method, storage_options=self.st_opts)
+        if fs.async_impl:
+            return await fs._get_file(rpath, lpath, callback=callback, **kwargs)
+        return await asyncio.to_thread(
+            fs.get_file, rpath, lpath, callback=callback, **kwargs
+        )
 
     async def _pipe_file(
         self,
