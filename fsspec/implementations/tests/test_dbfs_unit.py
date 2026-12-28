@@ -191,3 +191,20 @@ def test_exclusive_create_existing_file_stops_before_upload(fs, monkeypatch, dat
             file.write(data)
 
     assert post.call_count == 1
+
+
+def test_mapper_delitems_retries_each_path_and_invalidates_parents(fs, monkeypatch):
+    post = Mock(side_effect=[response("PARTIAL_DELETE"), response(), response()])
+    monkeypatch.setattr(fs.session, "post", post)
+    fs.dircache["/dataset/a"] = []
+    fs.dircache["/dataset/b"] = []
+    fs.get_mapper("/dataset", check=False).delitems(["a/first", "b/second"])
+    assert post.call_args_list == [
+        call(
+            "https://example.invalid/api/2.0/dbfs/delete",
+            json={"path": path, "recursive": False},
+        )
+        for path in ["/dataset/a/first", "/dataset/a/first", "/dataset/b/second"]
+    ]
+    assert "/dataset/a" not in fs.dircache
+    assert "/dataset/b" not in fs.dircache
