@@ -1,3 +1,4 @@
+import asyncio
 import threading
 
 import pytest
@@ -70,6 +71,22 @@ def test_async_fs_async_mode_does_not_share():
     t2.join()
 
     assert results[1] != results[2]
+
+
+def test_async_fs_cache_tracks_live_loops():
+    async def get_fs():
+        return AsyncDummyFS(asynchronous=True)
+
+    with asyncio.Runner() as first, asyncio.Runner() as second:
+        a = first.run(get_fs())
+        b = second.run(get_fs())
+        assert a is not b
+        assert first.run(get_fs()) is a
+
+    c = asyncio.run(get_fs())
+    assert c is not a and c is not b
+    (cached,) = AsyncDummyFS._cache.values()
+    assert cached is c
 
 
 def test_sync_fs_does_not_share():

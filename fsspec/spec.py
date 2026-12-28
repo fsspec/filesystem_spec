@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import io
 import json
 import logging
@@ -66,11 +67,13 @@ class _Cached(type):
 
     * The values of the class attributes listed in `_extra_tokenize_attributes`
     * The arguments passed to ``__init__``.
+    * The running loop for asynchronous instances without an explicit loop.
 
     This creates an additional reference to the filesystem, which prevents the
     filesystem from being garbage collected when all *user* references go away.
-    A call to the :meth:`AbstractFileSystem.clear_instance_cache` must *also*
-    be made for a filesystem instance to be garbage collected.
+    Use :meth:`AbstractFileSystem.clear_instance_cache` to release this reference.
+    Switching loops also releases strong references to instances tied to
+    closed or collected loops.
     """
 
     def __init__(cls, *args, **kwargs):
@@ -84,6 +87,7 @@ class _Cached(type):
             cls._cache = weakref.WeakValueDictionary()
         else:
             cls._cache = {}
+        cls._last_loop = None
         cls._pid = os.getpid()
         cls._instantiation_lock = threading.RLock()
         # locks of the tokens whose instance is being created, see __call__
@@ -92,9 +96,12 @@ class _Cached(type):
         if FORK_AVAILABLE:
             _registered_classes.add(cls)
 
-    def _check_instance_cache(cls, token):
+    def _check_instance_cache(cls, token, loop):
         inst = cls._cache.get(token)
         if inst is not None:
+            # The id of a collected loop may have been reused.
+            if loop is not None and inst._fs_loop_ref() is not loop:
+                return None
             cls._latest = token
         return inst
 
@@ -124,14 +131,28 @@ class _Cached(type):
                     cls._pid = pid
 
         if not skip and cls.cachable:
-            inst = cls._check_instance_cache(token)
+            loop = None
+            if (
+                cls.async_impl
+                and kwargs.get("asynchronous")
+                and kwargs.get("loop") is None
+            ):
+                try:
+                    loop = asyncio.get_running_loop()
+                except RuntimeError:
+                    pass
+                else:
+                    # Distinct event loops can have identical reprs.
+                    token = tokenize(token, id(loop))
+
+            inst = cls._check_instance_cache(token, loop)
             if inst is not None:
                 return inst
 
             with cls._instantiation_lock:
                 # protect against the race condition that a new instance was created
                 # and inserted into the cache since the initial check just above
-                inst = cls._check_instance_cache(token)
+                inst = cls._check_instance_cache(token, loop)
                 if inst is not None:
                     return inst
                 # Only one thread creates the instance for a given token, the others
@@ -147,12 +168,17 @@ class _Cached(type):
                     # the same arguments it most likely fails the same way, and the
                     # last waiter would fail only after all the others retried.
                     raise token_lock.error
-                inst = cls._check_instance_cache(token)
+                inst = cls._check_instance_cache(token, loop)
                 if inst is not None:
                     return inst
                 try:
                     return cls.__create_instance(
-                        token, args, kwargs, strip_tokenize_options, cache=True
+                        token,
+                        args,
+                        kwargs,
+                        strip_tokenize_options,
+                        cache=True,
+                        loop=loop,
                     )
                 except Exception as e:
                     token_lock.error = e
@@ -166,10 +192,14 @@ class _Cached(type):
             token, args, kwargs, strip_tokenize_options, cache=False
         )
 
-    def __create_instance(cls, token, args, kwargs, strip_tokenize_options, cache):
+    def __create_instance(
+        cls, token, args, kwargs, strip_tokenize_options, cache, loop=None
+    ):
         obj = super().__call__(*args, **kwargs, **strip_tokenize_options)
         # Setting _fs_token here causes some static linters to complain.
         obj._fs_token_ = token
+        if loop is not None:
+            obj._fs_loop_ref = weakref.ref(loop)
         obj.storage_args = args
         obj.storage_options = kwargs
         if obj.async_impl and obj.mirror_sync_methods:
@@ -181,12 +211,32 @@ class _Cached(type):
             with cls._instantiation_lock:
                 # another thread may have created the instance while we were calling
                 # super().__call__(), so we check again.
-                inst = cls._check_instance_cache(token)
+                inst = cls._check_instance_cache(token, loop)
                 if inst is not None:
                     return inst
 
-                cls._latest = token
+                # Preserve current() on construction failure. On a loop
+                # switch, hold old entries until after unlocking because
+                # their finalizers can call back into the cache.
+                entries = ()
+                previous = cls._last_loop
+                # Weak caches already release unreferenced instances.
+                if (
+                    loop is not None
+                    and (previous is None or previous() is not loop)
+                    and not isinstance(cls._cache, weakref.WeakValueDictionary)
+                ):
+                    entries = list(cls._cache.items())
+                    cls._last_loop = obj._fs_loop_ref
+
                 cls._cache[token] = obj
+                cls._latest = token
+                for key, fs in entries:
+                    ref = fs._fs_loop_ref
+                    if key != token and ref is not None:
+                        owner = ref()
+                        if owner is None or owner.is_closed():
+                            cls._cache.pop(key, None)
         return obj
 
 
@@ -206,6 +256,7 @@ class AbstractFileSystem(metaclass=_Cached):
     # single adapter class backed by different storage implementations).
     protocol: str | tuple[str, ...] = "abstract"
     _latest = None
+    _fs_loop_ref = None
     async_impl = False
     mirror_sync_methods = False
     root_marker = ""  # For some FSs, may require leading '/' or other character
@@ -1788,8 +1839,7 @@ class AbstractFileSystem(metaclass=_Cached):
         Unless overridden by setting the ``cachable`` class attribute to False,
         the filesystem class stores a reference to newly created instances. This
         prevents Python's normal rules around garbage collection from working,
-        since the instances refcount will not drop to zero until
-        ``clear_instance_cache`` is called.
+        until the instance is evicted or the cache is cleared.
         """
         cls._cache.clear()
 
