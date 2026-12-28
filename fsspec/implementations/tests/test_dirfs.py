@@ -1176,3 +1176,59 @@ def test_custom_pathlike_join_spelling(pathlike_dirfs, path):
 def test_join_bytes_still_unsupported(pathlike_dirfs):
     with pytest.raises(TypeError):
         pathlike_dirfs._join(b"file")
+
+
+class _ProtocolFileSystem(AbstractFileSystem):
+    """A recording filesystem that only claims to speak a protocol."""
+
+    def __init__(self, protocol, wrapped=None, target_protocol=None):
+        super().__init__()
+        self.protocol = protocol
+        self.fs = wrapped
+        self.target_protocol = target_protocol
+        self.calls = []
+
+    def ls(self, path, detail=True, **kwargs):
+        self.calls.append(path)
+        return []
+
+
+@pytest.mark.parametrize(
+    "protocol",
+    ["ftp", "github", "http", "https", "jupyter", "sftp", "smb", "ssh", "webhdfs"],
+)
+def test_dotdot_escape_rejected_for_resolving_backends(protocol):
+    backend = _ProtocolFileSystem(protocol)
+    dirfs = DirFileSystem(path="root", fs=backend)
+    with pytest.raises(ValueError, match="escapes the"):
+        dirfs.ls("../outside")
+    assert backend.calls == []
+    # ".." that stays within the root is still passed through
+    assert dirfs.ls("a/../b") == []
+    assert backend.calls == ["root/a/../b"]
+
+
+def test_dotdot_escape_rejected_behind_pass_through_wrapper():
+    backend = _ProtocolFileSystem("sftp")
+    wrapper = _ProtocolFileSystem("wrapper", wrapped=backend)
+    dirfs = DirFileSystem(path="root", fs=wrapper)
+    with pytest.raises(ValueError, match="escapes the"):
+        dirfs.ls("../outside")
+
+
+def test_dotdot_escape_rejected_for_target_protocol():
+    # e.g. a Dask client filesystem: the target exists only on workers
+    wrapper = _ProtocolFileSystem("dask", target_protocol="sftp")
+    dirfs = DirFileSystem(path="root", fs=wrapper)
+    with pytest.raises(ValueError, match="escapes the"):
+        dirfs.ls("../outside")
+
+
+@pytest.mark.parametrize("protocol", ["libarchive", "reference", "tar", "zip"])
+def test_dotdot_not_unwrapped_for_literal_backends(protocol):
+    # the wrapped filesystem holds archive/reference data; user paths
+    # are literal keys, so ".." cannot escape through it
+    backend = _ProtocolFileSystem(protocol, wrapped=LocalFileSystem())
+    dirfs = DirFileSystem(path="root", fs=backend)
+    assert dirfs.ls("../outside") == []
+    assert backend.calls == ["root/../outside"]
