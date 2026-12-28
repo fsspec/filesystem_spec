@@ -26,6 +26,9 @@ Enhancements
 
 Fixes
 
+- Forward positional arguments such as ``recursive`` and ``maxdepth`` from
+  ``DirFileSystem.mv`` to the wrapped filesystem.
+
 - Honor encoding, error handling and newline options in cached batch text reads,
   closing earlier readers if opening the batch fails.
 
