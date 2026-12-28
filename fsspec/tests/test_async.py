@@ -773,6 +773,29 @@ async def test_expand_path_with_magic_input_async():
 
 
 @pytest.mark.asyncio
+async def test_expand_path_literal_brackets_async():
+    fs_files = [
+        "bucket",
+        "bucket/file[1].txt",
+        "bucket/sub[1]",
+        "bucket/sub[1]/a.txt",
+        "bucket/match1.txt",
+    ]
+    fs = _PrefixCapturingFS(fs_files=fs_files)
+    assert await fs._expand_path("bucket/file[1].txt") == ["bucket/file[1].txt"]
+    assert await fs._expand_path("bucket/file[1].txt", recursive=True) == [
+        "bucket/file[1].txt"
+    ]
+    assert sorted(await fs._expand_path("bucket/sub[1]", recursive=True)) == [
+        "bucket/sub[1]",
+        "bucket/sub[1]/a.txt",
+    ]
+    assert await fs._expand_path("bucket/match[1].txt") == ["bucket/match1.txt"]
+    with pytest.raises(FileNotFoundError):
+        await fs._expand_path("bucket/missing[1].txt")
+
+
+@pytest.mark.asyncio
 async def test_isfile_does_not_swallow_cancellation():
     # `_isdir` catches OSError; `_isfile` must not be broader than that to the point
     # of swallowing CancelledError, which does not derive from Exception.

@@ -1146,23 +1146,26 @@ class AsyncFileSystem(AbstractFileSystem):
                     else:
                         bit = set(await self._glob(p, maxdepth=maxdepth))
                         out |= bit
-                    if recursive:
-                        # glob call above expanded one depth so if maxdepth is defined
-                        # then decrement it in expand_path call below. If it is zero
-                        # after decrementing then avoid expand_path call.
-                        if maxdepth is not None and maxdepth <= 1:
-                            continue
-                        out |= set(
-                            await self._expand_path(
-                                list(bit),
-                                recursive=recursive,
-                                maxdepth=maxdepth - 1 if maxdepth is not None else None,
-                                assume_literal=True,
-                                withdirs=withdirs,
+                    if bit or not await self._exists(p):
+                        if recursive:
+                            # glob call above expanded one depth so if maxdepth is defined
+                            # then decrement it in expand_path call below. If it is zero
+                            # after decrementing then avoid expand_path call.
+                            if maxdepth is not None and maxdepth <= 1:
+                                continue
+                            out |= set(
+                                await self._expand_path(
+                                    list(bit),
+                                    recursive=recursive,
+                                    maxdepth=(
+                                        maxdepth - 1 if maxdepth is not None else None
+                                    ),
+                                    assume_literal=True,
+                                    withdirs=withdirs,
+                                )
                             )
-                        )
-                    continue
-                elif recursive:
+                        continue
+                if recursive:
                     rec = set(await self._find(p, maxdepth=maxdepth, withdirs=withdirs))
                     out |= rec
                 if p not in out and (
