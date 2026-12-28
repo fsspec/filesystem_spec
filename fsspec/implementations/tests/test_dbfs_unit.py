@@ -101,6 +101,26 @@ def test_rm_partial_delete_completes_and_invalidates_cache(
     ] * (partial_responses + 1)
 
 
+@pytest.mark.parametrize("recursive", [False, True])
+def test_rm_list_of_paths(fs, monkeypatch, recursive):
+    post = Mock(return_value=response())
+    monkeypatch.setattr(fs.session, "post", post)
+    fs.dircache["/a"] = []
+    fs.dircache["/b"] = []
+
+    assert fs.rm(["/a/file", "/b/directory"], recursive=recursive) is None
+
+    assert post.call_args_list == [
+        call(
+            "https://example.invalid/api/2.0/dbfs/delete",
+            json={"path": path, "recursive": recursive},
+        )
+        for path in ["/a/file", "/b/directory"]
+    ]
+    assert "/a" not in fs.dircache
+    assert "/b" not in fs.dircache
+
+
 @pytest.mark.parametrize("partial_responses", [0, 1])
 @pytest.mark.parametrize("error_code", ["IO_ERROR", "PERMISSION_DENIED"])
 def test_rm_preserves_terminal_error(fs, monkeypatch, partial_responses, error_code):
@@ -171,3 +191,20 @@ def test_exclusive_create_existing_file_stops_before_upload(fs, monkeypatch, dat
             file.write(data)
 
     assert post.call_count == 1
+
+
+def test_mapper_delitems_retries_each_path_and_invalidates_parents(fs, monkeypatch):
+    post = Mock(side_effect=[response("PARTIAL_DELETE"), response(), response()])
+    monkeypatch.setattr(fs.session, "post", post)
+    fs.dircache["/dataset/a"] = []
+    fs.dircache["/dataset/b"] = []
+    fs.get_mapper("/dataset", check=False).delitems(["a/first", "b/second"])
+    assert post.call_args_list == [
+        call(
+            "https://example.invalid/api/2.0/dbfs/delete",
+            json={"path": path, "recursive": False},
+        )
+        for path in ["/dataset/a/first", "/dataset/a/first", "/dataset/b/second"]
+    ]
+    assert "/dataset/a" not in fs.dircache
+    assert "/dataset/b" not in fs.dircache
