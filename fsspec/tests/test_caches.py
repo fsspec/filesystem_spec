@@ -1,4 +1,6 @@
+import io
 import pickle
+import shutil
 import string
 import time
 
@@ -572,6 +574,36 @@ def test_mmap_cache_buffered_read_to_eof(size, length):
             assert f.read(1) == b""
         finally:
             cache.cache.close()
+
+
+def test_parts_cache_buffered_read_stops_at_eof():
+    # the file of open_parquet_file: reads must not go past the end of the file,
+    # where the known parts end
+    from fsspec.parquet import AlreadyBufferedFile
+
+    data = b"line one\nlast line"
+    size = len(data)
+
+    with AlreadyBufferedFile(
+        None,
+        "test",
+        mode="rb",
+        cache_type="parts",
+        cache_options={"data": {(0, size): data}},
+        size=size,
+        block_size=4,
+    ) as f:
+        assert f.read(100) == data
+        assert f.tell() == size
+        assert f.read(1) == b""
+        f.seek(size + 5)
+        assert f.read() == b""
+        f.seek(0)
+        assert list(f) == [b"line one\n", b"last line"]
+        f.seek(0)
+        out = io.BytesIO()
+        shutil.copyfileobj(f, out)
+        assert out.getvalue() == data
 
 
 @pytest.mark.parametrize("use_multi_fetcher", [False, True])

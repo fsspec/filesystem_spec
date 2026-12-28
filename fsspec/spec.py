@@ -2331,11 +2331,13 @@ class AbstractBufferedFile(io.IOBase):
         length = -1 if length is None else int(length)
         if self.mode != "rb":
             raise ValueError("File not in read mode")
-        if length < 0:
+        if length < 0 or length > self.size - self.loc:
+            # read at most up to the end of the file, whatever the cache
+            # would return beyond it
             length = self.size - self.loc
         if self.closed:
             raise ValueError("I/O operation on closed file.")
-        if length == 0:
+        if length <= 0:
             # don't even bother calling fetch
             return b""
         out = self.cache._fetch(self.loc, self.loc + length)
