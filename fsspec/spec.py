@@ -1662,11 +1662,11 @@ class AbstractFileSystem(metaclass=_Cached):
         -------
         file system instance, not necessarily of this particular class.
 
-        Warnings
-        --------
-        This can import arbitrary modules (as determined by the ``cls`` key).
-        Make sure you haven't installed any modules that may execute malicious code
-        at import time.
+        Notes
+        -----
+        The ``cls`` key is resolved among the classes this process has already
+        imported, falling back to the implementation registered for
+        ``protocol``; a blob cannot name a module to import.
         """
         from .json import FilesystemJSONDecoder
 
@@ -1731,11 +1731,11 @@ class AbstractFileSystem(metaclass=_Cached):
         -------
         file system instance, not necessarily of this particular class.
 
-        Warnings
-        --------
-        This can import arbitrary modules (as determined by the ``cls`` key).
-        Make sure you haven't installed any modules that may execute malicious code
-        at import time.
+        Notes
+        -----
+        The ``cls`` key is resolved among the classes this process has already
+        imported, falling back to the implementation registered for
+        ``protocol``; a dict cannot name a module to import.
         """
         from .json import FilesystemJSONDecoder
 

@@ -1,11 +1,35 @@
 import json
+import sys
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import suppress
 from pathlib import PurePath
 from typing import Any, ClassVar
 
-from .registry import _import_class, get_filesystem_class
+from .registry import get_filesystem_class
 from .spec import AbstractFileSystem
+
+
+def _loaded_class(fqp: str) -> type:
+    """Resolve "package.module:klass" against the modules already imported.
+
+    Same spelling as the registry's importer, but this one never imports: the
+    module has to be in ``sys.modules`` already. The dotted path comes out of
+    the document being decoded, and importing a module runs its top-level
+    code, which a blob from elsewhere does not get to choose.
+    """
+    if ":" in fqp:
+        mod, name = fqp.rsplit(":", 1)
+    else:
+        mod, name = fqp.rsplit(".", 1)
+
+    obj: Any = sys.modules[mod]
+    for part in name.split("."):
+        obj = getattr(obj, part)
+
+    if not isinstance(obj, type):
+        raise TypeError(f"{fqp} is not a class")
+
+    return obj
 
 
 class FilesystemJSONEncoder(json.JSONEncoder):
@@ -68,7 +92,7 @@ class FilesystemJSONDecoder(json.JSONDecoder):
         with suppress(Exception):
             fqp = dct["cls"]
 
-            path_cls = _import_class(fqp)
+            path_cls = _loaded_class(fqp)
 
             if issubclass(path_cls, PurePath):
                 return path_cls
@@ -80,11 +104,11 @@ class FilesystemJSONDecoder(json.JSONDecoder):
         with suppress(Exception):
             if "cls" in dct:
                 try:
-                    fs_cls = _import_class(dct["cls"])
+                    fs_cls = _loaded_class(dct["cls"])
                     if issubclass(fs_cls, AbstractFileSystem):
                         return fs_cls
                 except Exception:
-                    if "protocol" in dct:  # Fallback if cls cannot be imported
+                    if "protocol" in dct:  # Fallback if cls does not resolve
                         return get_filesystem_class(dct["protocol"])
 
                     raise

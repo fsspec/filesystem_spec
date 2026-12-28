@@ -1612,6 +1612,29 @@ def test_from_dict_valid():
     assert isinstance(fs, LocalFileSystem)
 
 
+def test_serialized_cls_does_not_import_a_module(tmp_path, monkeypatch):
+    """A blob picks the class, so it must not pick a module to import.
+
+    The module's top-level code would run, and the key is read back from a
+    document another process wrote.
+    """
+    (tmp_path / "fsspec_import_probe.py").write_text(
+        "import pathlib\n"
+        f"pathlib.Path({str(tmp_path / 'imported')!r}).write_text('yes')\n",
+        encoding="utf-8",
+    )
+    monkeypatch.syspath_prepend(str(tmp_path))
+    monkeypatch.delitem(sys.modules, "fsspec_import_probe", raising=False)
+
+    dct = {"cls": "fsspec_import_probe:Probe", "protocol": "memory", "args": []}
+    fs = AbstractFileSystem.from_dict(dct)
+    assert fs.protocol == "memory"
+    assert AbstractFileSystem.from_json(json.dumps(dct)) is fs
+
+    assert "fsspec_import_probe" not in sys.modules
+    assert not (tmp_path / "imported").exists()
+
+
 def test_from_dict_invalid():
     with pytest.raises(ValueError, match="Not a serialized AbstractFileSystem"):
         DummyTestFS.from_dict({})
