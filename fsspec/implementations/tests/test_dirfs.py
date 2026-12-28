@@ -903,6 +903,19 @@ def test_mv(mocker, dirfs):
     dirfs.fs.mv.assert_called_once_with(f"{PATH}/one", f"{PATH}/two", **KWARGS)
 
 
+def test_mv_positional_recursive_and_maxdepth(m):
+    m.pipe_file("/root/src/file", b"move")
+    m.pipe_file("/root/src/sub/file", b"keep")
+    fs = DirFileSystem("/root", m)
+
+    fs.mv("src", "dst/", True, 1)
+
+    assert m.cat_file("/root/dst/file") == b"move"
+    assert not m.exists("/root/src/file")
+    assert m.cat_file("/root/src/sub/file") == b"keep"
+    assert not m.exists("/root/dst/sub/file")
+
+
 def test_touch(mocker, dirfs):
     dirfs.fs.touch = mocker.Mock()
     dirfs.touch("file", **KWARGS)

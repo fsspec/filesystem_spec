@@ -448,10 +448,11 @@ class DirFileSystem(AsyncFileSystem, ChainedFileSystem):
     def rmdir(self, path):
         return self.fs.rmdir(self._join(path))
 
-    def mv(self, path1, path2, **kwargs):
+    def mv(self, path1, path2, *args, **kwargs):
         return self.fs.mv(
             self._join(path1),
             self._join(path2),
+            *args,
             **kwargs,
         )
 
