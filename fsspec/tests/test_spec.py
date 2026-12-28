@@ -694,6 +694,21 @@ def test_expand_paths_with_wrong_args():
         test_fs.expand_path("nonexistent/*")
 
 
+@pytest.mark.parametrize("maxdepth", [None, 2])
+def test_expand_path_recursive_glob_matching_nothing(maxdepth):
+    test_fs = DummyTestFS()
+
+    # a pattern that matches nothing leaves the matches of the others
+    paths = test_fs.expand_path(
+        ["misc/*.txt", "misc/*.csv"], recursive=True, maxdepth=maxdepth
+    )
+    assert paths == ["misc/foo.txt"]
+
+    # and when nothing matches, the error names the pattern
+    with pytest.raises(FileNotFoundError, match="nonexistent"):
+        test_fs.expand_path("nonexistent/*", recursive=True, maxdepth=maxdepth)
+
+
 @pytest.mark.xfail
 def test_find():
     """Test .find() method on debian server (ftp, https) with constant folder"""
