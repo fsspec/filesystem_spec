@@ -203,9 +203,14 @@ class LocalFileSystem(AbstractFileSystem):
         """
         # "dir/" names a directory, but _strip_protocol drops the separator
         into_dir = trailing_sep(stringify_path(path2))
+        # "src/" moves the contents of src, "src" moves src itself
+        contents = trailing_sep(stringify_path(path1))
         path1 = self._strip_protocol(path1)
         path2 = self._strip_protocol(path2)
-        if into_dir and os.path.isfile(path1):
+        # shutil.move already puts a directory inside an existing one
+        if into_dir and (
+            os.path.isfile(path1) or not (contents or os.path.exists(path2))
+        ):
             path2 = f"{path2.rstrip('/')}/{os.path.basename(path1)}"
 
         if self.auto_mkdir:
