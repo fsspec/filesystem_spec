@@ -6,6 +6,7 @@ Windows Samba network shares by using package smbprotocol
 import datetime
 import re
 import uuid
+from dataclasses import dataclass, field
 from stat import S_ISDIR, S_ISLNK
 
 import smbclient
@@ -15,6 +16,22 @@ from .. import AbstractFileSystem
 from ..utils import infer_storage_options, stringify_path
 
 # ! pylint: disable=bad-continuation
+
+
+@dataclass(frozen=True, kw_only=True)
+class SMBFileSystemOptions:
+    host: str
+    port: int | None = None
+    username: str | None = None
+    password: str | None = field(default=None, repr=False)
+    timeout: float | None = 60
+    encrypt: bool | None = None
+    share_access: str | None = None
+    register_session_retries: int = 4
+    register_session_retry_wait: float = 1
+    register_session_retry_factor: float = 10
+    auto_mkdir: bool = False
+    temppath: str = ""
 
 
 class SMBFileSystem(AbstractFileSystem):
@@ -57,6 +74,7 @@ class SMBFileSystem(AbstractFileSystem):
     to be absolute.
     """
 
+    storage_options_type = SMBFileSystemOptions
     protocol = "smb"
 
     # pylint: disable=too-many-arguments

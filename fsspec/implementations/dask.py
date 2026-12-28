@@ -1,3 +1,5 @@
+from dataclasses import dataclass, field
+
 import dask
 from distributed.client import Client, _get_global_client
 from distributed.worker import Worker
@@ -21,6 +23,14 @@ def _in_worker():
     return bool(Worker._instances)
 
 
+@dataclass(frozen=True, kw_only=True)
+class DaskWorkerFileSystemOptions:
+    target_protocol: str | None = None
+    target_options: dict | None = field(default=None, repr=False)
+    fs: AbstractFileSystem | None = field(default=None, repr=False)
+    client: Client | str | None = None
+
+
 class DaskWorkerFileSystem(AbstractFileSystem):
     """View files accessible to a worker as any other remote file-system
 
@@ -29,6 +39,8 @@ class DaskWorkerFileSystem(AbstractFileSystem):
 
     **Warning** this implementation is experimental, and read-only for now.
     """
+
+    storage_options_type = DaskWorkerFileSystemOptions
 
     def __init__(
         self, target_protocol=None, target_options=None, fs=None, client=None, **kwargs

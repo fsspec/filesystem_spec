@@ -1,6 +1,7 @@
 import base64
 import io
 import re
+from dataclasses import dataclass, field
 from urllib.parse import quote
 
 import requests
@@ -8,9 +9,16 @@ import requests
 import fsspec
 
 
+@dataclass(frozen=True, kw_only=True)
+class JupyterFileSystemOptions:
+    url: str = field(repr=False)
+    tok: str | None = field(default=None, repr=False)
+
+
 class JupyterFileSystem(fsspec.AbstractFileSystem):
     """View of the files as seen by a Jupyter server (notebook or lab)"""
 
+    storage_options_type = JupyterFileSystemOptions
     protocol = ("jupyter", "jlab")
 
     def __init__(self, url, tok=None, **kwargs):

@@ -6,6 +6,9 @@ Dev
 
 Enhancements
 
+- Expose backend keyword arguments and defaults through the optional
+  ``storage_options_type`` class attribute on filesystems.
+
 - Strip the protocol from ``LocalFileSystem`` paths without building every
   prefix on each call, so ``ls`` and other local path operations are faster.
 

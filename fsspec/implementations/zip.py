@@ -1,8 +1,22 @@
 import os
 import zipfile
+from dataclasses import dataclass, field
+from os import PathLike
+from typing import BinaryIO
 
 import fsspec
 from fsspec.archive import AbstractArchiveFileSystem
+
+
+@dataclass(frozen=True, kw_only=True)
+class ZipFileSystemOptions:
+    fo: str | PathLike | BinaryIO = field(default="", repr=False)
+    mode: str = "r"
+    target_protocol: str | None = None
+    target_options: dict | None = field(default=None, repr=False)
+    compression: int = zipfile.ZIP_STORED
+    allowZip64: bool = True
+    compresslevel: int | None = None
 
 
 class ZipFileSystem(AbstractArchiveFileSystem):
@@ -13,6 +27,7 @@ class ZipFileSystem(AbstractArchiveFileSystem):
     This class is pickleable, but not necessarily thread-safe
     """
 
+    storage_options_type = ZipFileSystemOptions
     root_marker = ""
     protocol = "zip"
     cachable = False

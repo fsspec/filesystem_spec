@@ -4,6 +4,7 @@ import os
 import secrets
 import shutil
 from contextlib import suppress
+from dataclasses import dataclass, field
 from functools import cached_property, wraps
 from urllib.parse import parse_qs
 
@@ -38,6 +39,11 @@ PYARROW_VERSION = None
 _EMPTY_ROOT_MARKER_FILESYSTEMS = {"gcs", "s3"}
 
 
+@dataclass(frozen=True, kw_only=True)
+class ArrowFSWrapperOptions:
+    fs: object = field(repr=False)
+
+
 class ArrowFSWrapper(AbstractFileSystem):
     """FSSpec-compatible wrapper of pyarrow.fs.FileSystem.
 
@@ -47,6 +53,7 @@ class ArrowFSWrapper(AbstractFileSystem):
 
     """
 
+    storage_options_type = ArrowFSWrapperOptions
     root_marker = "/"
 
     def __init__(self, fs, **kwargs):
@@ -272,10 +279,21 @@ class ArrowFile(io.IOBase):
         return self.close()
 
 
+@dataclass(frozen=True, kw_only=True)
+class HadoopFileSystemOptions:
+    host: str = "default"
+    port: int = 0
+    user: str | None = None
+    kerb_ticket: str | None = field(default=None, repr=False)
+    replication: int = 3
+    extra_conf: dict | None = field(default=None, repr=False)
+
+
 class HadoopFileSystem(ArrowFSWrapper):
     """A wrapper on top of the pyarrow.fs.HadoopFileSystem
     to connect it's interface with fsspec"""
 
+    storage_options_type = HadoopFileSystemOptions
     protocol = "hdfs"
 
     def __init__(

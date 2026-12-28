@@ -10,7 +10,7 @@ import weakref
 from errno import ESPIPE
 from glob import has_magic
 from hashlib import sha256
-from typing import Any
+from typing import Any, ClassVar
 
 from .callbacks import DEFAULT_CALLBACK
 from .config import apply_config, conf
@@ -210,6 +210,9 @@ class AbstractFileSystem(metaclass=_Cached):
     mirror_sync_methods = False
     root_marker = ""  # For some FSs, may require leading '/' or other character
     transaction_type = Transaction
+
+    #: Optional model for the backend-specific keyword arguments to __init__.
+    storage_options_type: ClassVar[type | None] = None
 
     #: Extra *class attributes* that should be considered when hashing.
     _extra_tokenize_attributes = ()

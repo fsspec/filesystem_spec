@@ -10,26 +10,24 @@ import time
 import weakref
 from collections.abc import Callable
 from contextlib import ExitStack, contextmanager, suppress
+from dataclasses import dataclass, field
 from hashlib import sha256
 from shutil import rmtree
-from typing import TYPE_CHECKING, Any, ClassVar
+from typing import Any, ClassVar
 
 from fsspec import filesystem
 from fsspec.asyn import _run_coros_in_chunks
-from fsspec.callbacks import DEFAULT_CALLBACK
+from fsspec.callbacks import DEFAULT_CALLBACK, Callback
 from fsspec.compression import compr
 from fsspec.core import BaseCache, MMapCache
 from fsspec.exceptions import BlocksizeMismatchError
-from fsspec.implementations.cache_mapper import create_cache_mapper
+from fsspec.implementations.cache_mapper import AbstractCacheMapper, create_cache_mapper
 from fsspec.implementations.cache_metadata import CacheMetadata
 from fsspec.implementations.chained import ChainedFileSystem
 from fsspec.implementations.local import LocalFileSystem
 from fsspec.spec import AbstractBufferedFile, AbstractFileSystem
 from fsspec.transaction import Transaction
 from fsspec.utils import infer_compression
-
-if TYPE_CHECKING:
-    from fsspec.implementations.cache_mapper import AbstractCacheMapper
 
 logger = logging.getLogger("fsspec.cached")
 
@@ -94,6 +92,27 @@ class WriteCachedTransaction(Transaction):
         self.fs = None  # break cycle
 
 
+@dataclass(frozen=True, kw_only=True)
+class SimpleCacheFileSystemOptions:
+    target_protocol: str | None = None
+    cache_storage: str | list[str] = "TMP"
+    target_options: dict | None = field(default=None, repr=False)
+    fs: AbstractFileSystem | None = field(default=None, repr=False)
+    same_names: bool | None = None
+    compression: str | None = None
+    cache_mapper: AbstractCacheMapper | None = None
+    cache_storage_mode: int | None = None
+    cache_metadata_name: str = "cache"
+    callback: Callback = DEFAULT_CALLBACK
+
+
+@dataclass(frozen=True, kw_only=True)
+class CachingFileSystemOptions(SimpleCacheFileSystemOptions):
+    cache_check: float = 10
+    check_files: bool = False
+    expiry_time: float | None = 604800
+
+
 class CachingFileSystem(ChainedFileSystem):
     """Locally caching filesystem, layer over any other FS
 
@@ -113,6 +132,7 @@ class CachingFileSystem(ChainedFileSystem):
       derived from fsspec.spec.AbstractBufferedFile.
     """
 
+    storage_options_type = CachingFileSystemOptions
     protocol: ClassVar[str | tuple[str, ...]] = ("blockcache", "cached")
     _strip_tokenize_options = ("fo",)
 
@@ -578,7 +598,7 @@ class CachingFileSystem(ChainedFileSystem):
         if item in ["transaction"]:
             # property
             return type(self).transaction.__get__(self)
-        if item in {"_cache", "transaction_type", "protocol"}:
+        if item in {"_cache", "transaction_type", "protocol", "storage_options_type"}:
             # class attributes
             return getattr(type(self), item)
         if item == "__class__":
@@ -1007,6 +1027,7 @@ class SimpleCacheFileSystem(WholeFileCacheFileSystem):
 
     """
 
+    storage_options_type = SimpleCacheFileSystemOptions
     protocol = "simplecache"
     local_file = True
     transaction_type = WriteCachedTransaction

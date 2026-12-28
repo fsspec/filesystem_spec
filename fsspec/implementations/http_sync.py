@@ -6,6 +6,7 @@ import re
 import urllib.error
 import urllib.parse
 from copy import copy
+from dataclasses import dataclass, field
 from json import dumps, loads
 from urllib.parse import urlparse
 
@@ -200,6 +201,17 @@ class RequestsSessionShim:
         return self.request("DELETE", url, **kwargs)
 
 
+@dataclass(frozen=True, kw_only=True)
+class HTTPFileSystemOptions:
+    simple_links: bool = True
+    block_size: int | None = None
+    same_scheme: bool = True
+    cache_type: str = "readahead"
+    cache_options: dict | None = field(default=None, repr=False)
+    client_kwargs: dict | None = field(default=None, repr=False)
+    encoded: bool = False
+
+
 class HTTPFileSystem(AbstractFileSystem):
     """
     Simple File-System for fetching data via HTTP(S)
@@ -211,6 +223,7 @@ class HTTPFileSystem(AbstractFileSystem):
     you are testing pyodide/pyscript integration***
     """
 
+    storage_options_type = HTTPFileSystemOptions
     protocol = ("http", "https", "sync-http", "sync-https")
     sep = "/"
 

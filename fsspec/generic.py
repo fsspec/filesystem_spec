@@ -4,6 +4,7 @@ import inspect
 import logging
 import os
 import uuid
+from dataclasses import dataclass, field
 
 from .asyn import AsyncFileSystem, _run_coros_in_chunks, sync_wrapper
 from .callbacks import DEFAULT_CALLBACK
@@ -289,6 +290,12 @@ def rsync(
     return allfiles
 
 
+@dataclass(frozen=True, kw_only=True)
+class GenericFileSystemOptions:
+    default_method: str = "default"
+    storage_options: dict | None = field(default=None, repr=False)
+
+
 class GenericFileSystem(AsyncFileSystem):
     """Wrapper over all other FS types
 
@@ -302,6 +309,7 @@ class GenericFileSystem(AsyncFileSystem):
     backend.
     """
 
+    storage_options_type = GenericFileSystemOptions
     protocol = "generic"  # there is no real reason to ever use a protocol with this FS
 
     def __init__(self, default_method="default", storage_options=None, **kwargs):
