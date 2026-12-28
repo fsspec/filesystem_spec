@@ -773,6 +773,20 @@ async def test_expand_path_with_magic_input_async():
 
 
 @pytest.mark.asyncio
+async def test_expand_path_recursive_glob_matching_nothing_async():
+    fs_files = [
+        "bucket",
+        "bucket/normal.txt",
+    ]
+    fs = _PrefixCapturingFS(fs_files=fs_files)
+    paths = await fs._expand_path(["bucket/*.txt", "bucket/*.csv"], recursive=True)
+    assert paths == ["bucket/normal.txt"]
+
+    with pytest.raises(FileNotFoundError, match="nonexistent"):
+        await fs._expand_path("nonexistent/*", recursive=True)
+
+
+@pytest.mark.asyncio
 async def test_isfile_does_not_swallow_cancellation():
     # `_isdir` catches OSError; `_isfile` must not be broader than that to the point
     # of swallowing CancelledError, which does not derive from Exception.

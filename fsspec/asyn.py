@@ -1149,8 +1149,9 @@ class AsyncFileSystem(AbstractFileSystem):
                     if recursive:
                         # glob call above expanded one depth so if maxdepth is defined
                         # then decrement it in expand_path call below. If it is zero
-                        # after decrementing then avoid expand_path call.
-                        if maxdepth is not None and maxdepth <= 1:
+                        # after decrementing then avoid expand_path call. A pattern
+                        # that matched nothing has nothing below it to expand.
+                        if not bit or (maxdepth is not None and maxdepth <= 1):
                             continue
                         out |= set(
                             await self._expand_path(
