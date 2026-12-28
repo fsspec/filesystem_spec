@@ -1265,6 +1265,49 @@ def test_mv_auto_mkdir(tmpdir):
     assert localfs.info(dest)
 
 
+@pytest.mark.parametrize("auto_mkdir", [True, False])
+def test_mv_file_into_new_directory(tmpdir, auto_mkdir):
+    localfs = fsspec.filesystem("file", auto_mkdir=auto_mkdir)
+    src = os.path.join(str(tmpdir), "src")
+    dest_dir = os.path.join(str(tmpdir), "dest_dir")
+    localfs.touch(src)
+
+    if auto_mkdir:
+        localfs.mv(src, dest_dir + "/")
+        assert localfs.isfile(os.path.join(dest_dir, "src"))
+    else:
+        with pytest.raises(FileNotFoundError):
+            localfs.mv(src, dest_dir + "/")
+        assert localfs.isfile(src)
+        assert not localfs.exists(dest_dir)
+
+
+def test_mv_file_into_existing_directory(tmpdir):
+    localfs = fsspec.filesystem("file")
+    src = os.path.join(str(tmpdir), "src")
+    dest_dir = os.path.join(str(tmpdir), "dest_dir")
+    localfs.touch(src)
+    localfs.mkdir(dest_dir)
+
+    localfs.mv(src, dest_dir + "/")
+
+    assert localfs.isfile(os.path.join(dest_dir, "src"))
+
+
+@pytest.mark.parametrize("slash, moved", [("", "src/sub/g"), ("/", "sub/g")])
+def test_mv_directory_into_new_directory(tmpdir, slash, moved):
+    localfs = fsspec.filesystem("file", auto_mkdir=True)
+    src = os.path.join(str(tmpdir), "src")
+    dest_dir = os.path.join(str(tmpdir), "dest_dir")
+    localfs.makedirs(os.path.join(src, "sub"))
+    localfs.touch(os.path.join(src, "sub", "g"))
+
+    localfs.mv(src + slash, dest_dir + "/")
+
+    assert localfs.isfile(os.path.join(dest_dir, moved))
+    assert not localfs.exists(src)
+
+
 @pytest.mark.xfail(WIN, reason="windows expand path to be revisited")
 def test_copy_errors(tmpdir):
     localfs = fsspec.filesystem("file", auto_mkdir=True)
