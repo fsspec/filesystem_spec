@@ -238,6 +238,11 @@ class FTPFileSystem(AbstractFileSystem):
         return out
 
     def du(self, path, total=True, maxdepth=None, withdirs=False, **kwargs):
+        if type(self) is not FTPFileSystem:
+            return super().du(
+                path, total=total, maxdepth=maxdepth, withdirs=withdirs, **kwargs
+            )
+
         # FTP info() would list and scan the parent again for each entry.
         kwargs.update(detail=True, _for_du=True)
         files = self.find(path, maxdepth=maxdepth, withdirs=withdirs, **kwargs)

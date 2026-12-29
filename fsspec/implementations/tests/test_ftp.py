@@ -176,6 +176,32 @@ def test_du_reuses_listing(use_listings_cache):
     info.assert_not_called()
 
 
+class _ScaledInfoFTP(FTPFileSystem):
+    def info(self, path, **kwargs):
+        info = super().info(path, **kwargs)
+        return {**info, "size": info["size"] * 100}
+
+
+class _NarrowLsFTP(FTPFileSystem):
+    def ls(self, path, detail=True):
+        return super().ls(path, detail=detail)
+
+
+@pytest.mark.parametrize("use_listings_cache", [False, True])
+@pytest.mark.parametrize(
+    "cls, size_a, size_b", [(_ScaledInfoFTP, 100, 200), (_NarrowLsFTP, 1, 2)]
+)
+def test_du_subclass(cls, size_a, size_b, use_listings_cache):
+    with patch("fsspec.implementations.ftp.FTP"):
+        fs = cls("host", use_listings_cache=use_listings_cache)
+    fs.ftp.mlsd.return_value = [
+        ("a", {"type": "file", "size": "1"}),
+        ("b", {"type": "file", "size": "2"}),
+    ]
+    assert fs.du("/data") == size_a + size_b
+    assert fs.du("/data", total=False) == {"/data/a": size_a, "/data/b": size_b}
+
+
 @pytest.mark.parametrize("use_listings_cache", [False, True])
 @pytest.mark.parametrize("fn, name", [("/data/a", "/data/data/a"), ("", "/data/")])
 def test_du_nonstandard_name(use_listings_cache, fn, name):
