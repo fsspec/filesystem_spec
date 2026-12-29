@@ -2070,6 +2070,48 @@ def test_expand_path_special_characters(path, expected):
     assert sorted(fs.expand_path(path, recursive=True)) == sorted(expected)
 
 
+def test_expand_path_literal_brackets(tmp_path):
+    fs = LocalFileSystem()
+    bracket_file = tmp_path / "file [with braces].txt"
+    bracket_file.write_text("hello")
+    bracket_dir = tmp_path / "sub [1]"
+    bracket_dir.mkdir()
+    nested = bracket_dir / "nested.txt"
+    nested.write_text("nested")
+    glob_target = tmp_path / "match1.txt"
+    glob_target.write_text("match")
+
+    p_file = bracket_file.as_posix()
+    p_dir = bracket_dir.as_posix()
+    p_nested = nested.as_posix()
+    p_glob = glob_target.as_posix()
+
+    assert fs.expand_path(p_file) == [p_file]
+    assert fs.expand_path(p_file, recursive=True) == [p_file]
+    assert sorted(fs.expand_path(p_dir, recursive=True)) == sorted([p_dir, p_nested])
+    assert fs.expand_path(p_dir, recursive=True, withdirs=False) == [p_nested]
+    assert fs.expand_path(p_file, withdirs=False) == [p_file]
+    with pytest.raises(FileNotFoundError):
+        fs.expand_path(p_dir, withdirs=False)
+    # Existing glob matches take precedence over literal fallback.
+    assert fs.expand_path((tmp_path / "match[1].txt").as_posix()) == [p_glob]
+    with pytest.raises(FileNotFoundError):
+        fs.expand_path((tmp_path / "missing [1].txt").as_posix())
+
+
+def test_expand_path_literal_with_listing_kwargs(tmp_path):
+    class StrictExistsFS(LocalFileSystem):
+        def exists(self, path):
+            return super().exists(path)
+
+    fs = StrictExistsFS()
+    file = tmp_path / "file[1].txt"
+    file.touch()
+    assert fs.expand_path(file.as_posix(), listing_hint=True) == [file.as_posix()]
+    with pytest.raises(FileNotFoundError):
+        fs.expand_path((tmp_path / "missing[1].txt").as_posix(), listing_hint=True)
+
+
 def test_cat_ranges_forwards_kwargs():
     # See GH#2016: cat_ranges must forward **kwargs to cat_file, otherwise
     # parameters such as a cache's block_size are silently dropped.

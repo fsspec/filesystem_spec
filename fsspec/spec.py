@@ -1328,24 +1328,29 @@ class AbstractFileSystem(metaclass=_Cached):
                     else:
                         bit = set(self.glob(p, maxdepth=maxdepth, **kwargs))
                         out |= bit
-                    if recursive:
-                        # glob call above expanded one depth so if maxdepth is defined
-                        # then decrement it in expand_path call below. If it is zero
-                        # after decrementing then avoid expand_path call.
-                        if maxdepth is not None and maxdepth <= 1:
-                            continue
-                        out |= set(
-                            self.expand_path(
-                                list(bit),
-                                recursive=recursive,
-                                maxdepth=maxdepth - 1 if maxdepth is not None else None,
-                                assume_literal=True,
-                                withdirs=withdirs,
-                                **kwargs,
+                    if bit or not self.exists(p):
+                        if recursive:
+                            # glob call above expanded one depth so if maxdepth is defined
+                            # then decrement it in expand_path call below. If it is zero
+                            # after decrementing then avoid expand_path call.
+                            if maxdepth is not None and maxdepth <= 1:
+                                continue
+                            out |= set(
+                                self.expand_path(
+                                    list(bit),
+                                    recursive=recursive,
+                                    maxdepth=(
+                                        maxdepth - 1 if maxdepth is not None else None
+                                    ),
+                                    assume_literal=True,
+                                    withdirs=withdirs,
+                                    **kwargs,
+                                )
                             )
-                        )
-                    continue
-                elif recursive:
+                        continue
+                    if not recursive and not withdirs and not self.isfile(p):
+                        continue
+                if recursive:
                     rec = set(
                         self.find(
                             p,
