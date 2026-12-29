@@ -1,8 +1,10 @@
 import os
 import zipfile
+from contextlib import nullcontext
 
 import fsspec
 from fsspec.archive import AbstractArchiveFileSystem
+from fsspec.utils import isfilelike
 
 
 class ZipFileSystem(AbstractArchiveFileSystem):
@@ -58,6 +60,9 @@ class ZipFileSystem(AbstractArchiveFileSystem):
             fo = fsspec.open(
                 fo, mode=m, protocol=target_protocol, **(target_options or {})
             )
+        elif isfilelike(fo):
+            # The caller owns an already-open stream, even after we are collected.
+            fo = nullcontext(fo)
         self.force_zip_64 = allowZip64
         self.of = fo
         try:
