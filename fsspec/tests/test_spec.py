@@ -2090,10 +2090,26 @@ def test_expand_path_literal_brackets(tmp_path):
     assert fs.expand_path(p_file, recursive=True) == [p_file]
     assert sorted(fs.expand_path(p_dir, recursive=True)) == sorted([p_dir, p_nested])
     assert fs.expand_path(p_dir, recursive=True, withdirs=False) == [p_nested]
+    assert fs.expand_path(p_file, withdirs=False) == [p_file]
+    with pytest.raises(FileNotFoundError):
+        fs.expand_path(p_dir, withdirs=False)
     # Existing glob matches take precedence over literal fallback.
     assert fs.expand_path((tmp_path / "match[1].txt").as_posix()) == [p_glob]
     with pytest.raises(FileNotFoundError):
         fs.expand_path((tmp_path / "missing [1].txt").as_posix())
+
+
+def test_expand_path_literal_with_listing_kwargs(tmp_path):
+    class StrictExistsFS(LocalFileSystem):
+        def exists(self, path):
+            return super().exists(path)
+
+    fs = StrictExistsFS()
+    file = tmp_path / "file[1].txt"
+    file.touch()
+    assert fs.expand_path(file.as_posix(), listing_hint=True) == [file.as_posix()]
+    with pytest.raises(FileNotFoundError):
+        fs.expand_path((tmp_path / "missing[1].txt").as_posix(), listing_hint=True)
 
 
 def test_cat_ranges_forwards_kwargs():

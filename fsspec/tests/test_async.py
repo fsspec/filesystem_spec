@@ -781,7 +781,15 @@ async def test_expand_path_literal_brackets_async():
         "bucket/sub[1]/a.txt",
         "bucket/match1.txt",
     ]
-    fs = _PrefixCapturingFS(fs_files=fs_files)
+
+    class LiteralFS(_PrefixCapturingFS):
+        async def _info(self, path, **kwargs):
+            info = await super()._info(path, **kwargs)
+            if path == "bucket/sub[1]":
+                info["type"] = "directory"
+            return info
+
+    fs = LiteralFS(fs_files=fs_files)
     assert await fs._expand_path("bucket/file[1].txt") == ["bucket/file[1].txt"]
     assert await fs._expand_path("bucket/file[1].txt", recursive=True) == [
         "bucket/file[1].txt"
@@ -790,6 +798,11 @@ async def test_expand_path_literal_brackets_async():
         "bucket/sub[1]",
         "bucket/sub[1]/a.txt",
     ]
+    assert await fs._expand_path("bucket/file[1].txt", withdirs=False) == [
+        "bucket/file[1].txt"
+    ]
+    with pytest.raises(FileNotFoundError):
+        await fs._expand_path("bucket/sub[1]", withdirs=False)
     assert await fs._expand_path("bucket/match[1].txt") == ["bucket/match1.txt"]
     with pytest.raises(FileNotFoundError):
         await fs._expand_path("bucket/missing[1].txt")

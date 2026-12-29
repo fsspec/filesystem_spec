@@ -1328,7 +1328,7 @@ class AbstractFileSystem(metaclass=_Cached):
                     else:
                         bit = set(self.glob(p, maxdepth=maxdepth, **kwargs))
                         out |= bit
-                    if bit or not self.exists(p, **kwargs):
+                    if bit or not self.exists(p):
                         if recursive:
                             # glob call above expanded one depth so if maxdepth is defined
                             # then decrement it in expand_path call below. If it is zero
@@ -1347,6 +1347,8 @@ class AbstractFileSystem(metaclass=_Cached):
                                     **kwargs,
                                 )
                             )
+                        continue
+                    if not recursive and not withdirs and not self.isfile(p):
                         continue
                 if recursive:
                     rec = set(

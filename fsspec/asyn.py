@@ -1165,6 +1165,8 @@ class AsyncFileSystem(AbstractFileSystem):
                                 )
                             )
                         continue
+                    if not recursive and not withdirs and not await self._isfile(p):
+                        continue
                 if recursive:
                     rec = set(await self._find(p, maxdepth=maxdepth, withdirs=withdirs))
                     out |= rec
