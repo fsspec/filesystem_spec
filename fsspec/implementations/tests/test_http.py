@@ -971,6 +971,7 @@ def test_async_this_thread(server):
     async def _():
         fs = fsspec.filesystem("http", asynchronous=True)
 
+        assert fs is fsspec.filesystem("http", asynchronous=True)
         session = await fs.set_session()  # creates client
 
         url = server.realfile
@@ -981,7 +982,42 @@ def test_async_this_thread(server):
         assert out == {url: data}
         await session.close()
 
+    # A second run on this thread must not reuse the first loop's session.
     asyncio.run(_())
+    asyncio.run(_())
+
+
+def test_current_http_session_on_two_live_loops(server):
+    async def open_session():
+        fs = fsspec.filesystem("http", asynchronous=True)
+        return await fs.set_session()
+
+    async def read():
+        fs = fsspec.filesystem("generic", asynchronous=True, default_method="current")
+        return await fs._cat_file(server.realfile)
+
+    with asyncio.Runner() as first, asyncio.Runner() as second:
+        a = first.run(open_session())
+        b = second.run(open_session())
+        try:
+            assert first.run(read()) == data
+            assert second.run(read()) == data
+        finally:
+            first.run(a.close())
+            second.run(b.close())
+
+
+def test_failed_async_construction_preserves_current():
+    async def create():
+        return fsspec.filesystem("http", asynchronous=True)
+
+    async def fail():
+        with pytest.raises(ValueError):
+            fsspec.filesystem("http", asynchronous=True, retries=-1)
+
+    first = asyncio.run(create())
+    asyncio.run(fail())
+    assert type(first).current() is first
 
 
 def _inner_pass(fs, q, fn):

@@ -26,6 +26,9 @@ Enhancements
 
 Fixes
 
+- Isolate cached filesystems created with ``asynchronous=True`` across
+  successive ``asyncio.run()`` calls when no event loop is supplied.
+
 - Honor encoding, error handling and newline options in cached batch text reads,
   closing earlier readers if opening the batch fails.
 
