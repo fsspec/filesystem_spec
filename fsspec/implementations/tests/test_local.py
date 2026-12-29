@@ -1811,3 +1811,26 @@ def test_pathlike_source_file_glob_and_pairs(tmp_path, method, path_type, source
         for path in target.rglob("*")
         if path.is_file()
     } == expected
+
+
+def test_mapper_existing_parent(tmp_path):
+    fs = LocalFileSystem()
+    mapper = fs.get_mapper(str(tmp_path))
+    mapper["chunks/0"] = b"first"
+    with patch("os.mkdir", wraps=os.mkdir) as mkdir:
+        mapper["chunks/1"] = b"second"
+        mkdir.assert_not_called()
+
+    fs.rm(str(tmp_path / "chunks"), recursive=True)
+    mapper["chunks/2"] = b"third"
+    assert mapper["chunks/2"] == b"third"
+
+
+def test_makedirs_existing_paths(tmp_path):
+    fs = LocalFileSystem()
+    with pytest.raises(FileExistsError):
+        fs.makedirs(str(tmp_path))
+    existing = tmp_path / "file"
+    existing.touch()
+    with pytest.raises(FileExistsError):
+        fs.makedirs(str(existing), exist_ok=True)
