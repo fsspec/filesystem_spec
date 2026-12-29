@@ -1,4 +1,5 @@
 import collections.abc
+import gc
 import io
 import os.path
 import zipfile
@@ -146,6 +147,9 @@ def test_close_keeps_caller_file_open(tmp_path, backend):
         fs.close()
         fs.close()
 
+        assert not fo.closed
+        del fs
+        gc.collect()
         assert not fo.closed
         fo.seek(0)
         with zipfile.ZipFile(fo) as archive:
