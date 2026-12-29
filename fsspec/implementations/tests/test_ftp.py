@@ -3,6 +3,7 @@ import os
 import ssl
 import sys
 from ftplib import FTP, FTP_TLS
+from unittest.mock import patch
 
 import pytest
 
@@ -155,6 +156,32 @@ def test_ls_root_dircache(ftp):
     assert files == files2
 
     fs.ftp = ftp_tmp
+
+
+@pytest.mark.parametrize("use_listings_cache", [False, True])
+def test_du_reuses_listing(use_listings_cache):
+    with patch("fsspec.implementations.ftp.FTP"):
+        fs = FTPFileSystem("host", use_listings_cache=use_listings_cache)
+    fs.ftp.mlsd.return_value = [
+        ("a file", {"type": "file", "size": "3"}),
+        ("empty", {"type": "file", "size": "0"}),
+    ]
+
+    with patch.object(fs, "info", wraps=fs.info) as info:
+        assert fs.du("/data", total=False, detail=False) == {
+            "/data/a file": 3,
+            "/data/empty": 0,
+        }
+    fs.ftp.mlsd.assert_called_once_with("/data")
+    info.assert_not_called()
+
+
+def test_du_single_file():
+    with patch("fsspec.implementations.ftp.FTP"):
+        fs = FTPFileSystem("host")
+    # An empty listing for the file makes find() return an empty info dict.
+    fs.ftp.mlsd.side_effect = [[], [("file", {"type": "file", "size": "7"})]]
+    assert fs.du("/file") == 7
 
 
 @pytest.mark.parametrize("cache_type", ["bytes", "mmap"])

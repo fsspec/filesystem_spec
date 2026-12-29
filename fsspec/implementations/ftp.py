@@ -225,6 +225,18 @@ class FTPFileSystem(AbstractFileSystem):
             raise FileNotFoundError(path) from exc
         return out
 
+    def du(self, path, total=True, maxdepth=None, withdirs=False, **kwargs):
+        # FTP info() would list and scan the parent again for each entry.
+        kwargs["detail"] = True
+        files = self.find(path, maxdepth=maxdepth, withdirs=withdirs, **kwargs)
+        sizes = {}
+        for name, info in files.items():
+            # find() can return an empty dict for a single file.
+            if "name" not in info or info.get("size") is None:
+                info = self.info(name)
+            sizes[info["name"]] = info["size"]
+        return sum(sizes.values()) if total else sizes
+
     def get_file(self, rpath, lpath, **kwargs):
         rpath = self._strip_protocol(rpath)
         if self.isdir(rpath):

@@ -6,6 +6,9 @@ Dev
 
 Enhancements
 
+- Reuse file sizes from FTP directory listings in ``du`` to avoid listing
+  and scanning the parent directory again for every file.
+
 - Strip the protocol from ``LocalFileSystem`` paths without building every
   prefix on each call, so ``ls`` and other local path operations are faster.
 
