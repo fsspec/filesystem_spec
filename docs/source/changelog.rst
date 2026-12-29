@@ -6,6 +6,9 @@ Dev
 
 Enhancements
 
+- Avoid redundant directory creation attempts when writing multiple keys
+  under the same local mapper directory (#133).
+
 - Strip the protocol from ``LocalFileSystem`` paths without building every
   prefix on each call, so ``ls`` and other local path operations are faster.
 

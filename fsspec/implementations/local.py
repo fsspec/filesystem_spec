@@ -51,6 +51,10 @@ class LocalFileSystem(AbstractFileSystem):
 
     def makedirs(self, path, exist_ok=False):
         path = self._strip_protocol(path)
+        # Repeated writes through FSMap often share the same parent. Avoid
+        # the parent lookup and failed mkdir on each write.
+        if exist_ok and os.path.isdir(path):
+            return
         os.makedirs(path, exist_ok=exist_ok)
 
     def rmdir(self, path):
