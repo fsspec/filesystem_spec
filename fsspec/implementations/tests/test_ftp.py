@@ -3,6 +3,7 @@ import os
 import ssl
 import sys
 from ftplib import FTP, FTP_TLS
+from unittest.mock import patch
 
 import pytest
 
@@ -155,6 +156,88 @@ def test_ls_root_dircache(ftp):
     assert files == files2
 
     fs.ftp = ftp_tmp
+
+
+@pytest.mark.parametrize("use_listings_cache", [False, True])
+def test_du_reuses_listing(use_listings_cache):
+    with patch("fsspec.implementations.ftp.FTP"):
+        fs = FTPFileSystem("host", use_listings_cache=use_listings_cache)
+    fs.ftp.mlsd.return_value = [
+        ("a file", {"type": "file", "size": "3"}),
+        ("empty", {"type": "file", "size": "0"}),
+    ]
+
+    with patch.object(fs, "info", wraps=fs.info) as info:
+        assert fs.du("/data", total=False, detail=False) == {
+            "/data/a file": 3,
+            "/data/empty": 0,
+        }
+    fs.ftp.mlsd.assert_called_once_with("/data")
+    info.assert_not_called()
+
+
+class _ScaledInfoFTP(FTPFileSystem):
+    def info(self, path, **kwargs):
+        info = super().info(path, **kwargs)
+        return {**info, "size": info["size"] * 100}
+
+
+class _NarrowLsFTP(FTPFileSystem):
+    def ls(self, path, detail=True):
+        return super().ls(path, detail=detail)
+
+
+@pytest.mark.parametrize("use_listings_cache", [False, True])
+@pytest.mark.parametrize(
+    "cls, size_a, size_b", [(_ScaledInfoFTP, 100, 200), (_NarrowLsFTP, 1, 2)]
+)
+def test_du_subclass(cls, size_a, size_b, use_listings_cache):
+    with patch("fsspec.implementations.ftp.FTP"):
+        fs = cls("host", use_listings_cache=use_listings_cache)
+    fs.ftp.mlsd.return_value = [
+        ("a", {"type": "file", "size": "1"}),
+        ("b", {"type": "file", "size": "2"}),
+    ]
+    assert fs.du("/data") == size_a + size_b
+    assert fs.du("/data", total=False) == {"/data/a": size_a, "/data/b": size_b}
+
+
+@pytest.mark.parametrize("use_listings_cache", [False, True])
+@pytest.mark.parametrize("fn, name", [("/data/a", "/data/data/a"), ("", "/data/")])
+def test_du_nonstandard_name(use_listings_cache, fn, name):
+    with patch("fsspec.implementations.ftp.FTP"):
+        fs = FTPFileSystem("host", use_listings_cache=use_listings_cache)
+    fs.ftp.mlsd.side_effect = lambda path: (
+        [(fn, {"type": "file", "size": "1"})] if path == "/data" else []
+    )
+    expected = [{"name": name, "type": "file", "size": 1}]
+    assert fs.ls("/data") == expected
+    with pytest.raises(FileNotFoundError, match=f"^{name.rstrip('/')}$"):
+        fs.du("/data")
+    assert fs.ls("/data") == expected
+
+
+@pytest.mark.parametrize("use_listings_cache", [False, True])
+def test_du_duplicate_names(use_listings_cache):
+    with patch("fsspec.implementations.ftp.FTP"):
+        fs = FTPFileSystem("host", use_listings_cache=use_listings_cache)
+    fs.ftp.mlsd.side_effect = ftplib.error_perm
+    fs.ftp.dir.side_effect = _FakeDirFTP(
+        [
+            "-rw-r--r-- 1 user group 1 Dec 29 00:00 file",
+            "-rw-r--r-- 1 user group 2 Dec 29 00:00  file",
+        ]
+    ).dir
+    assert fs.du("/data", total=False) == {"/data/file": 1}
+    assert [info["size"] for info in fs.ls("/data")] == [1, 2]
+
+
+def test_du_single_file():
+    with patch("fsspec.implementations.ftp.FTP"):
+        fs = FTPFileSystem("host")
+    # An empty listing for the file makes find() return an empty info dict.
+    fs.ftp.mlsd.side_effect = [[], [("file", {"type": "file", "size": "7"})]]
+    assert fs.du("/file") == 7
 
 
 @pytest.mark.parametrize("cache_type", ["bytes", "mmap"])

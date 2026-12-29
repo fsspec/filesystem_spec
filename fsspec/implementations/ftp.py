@@ -210,6 +210,18 @@ class FTPFileSystem(AbstractFileSystem):
         files = self.dircache.get(path, out)
         if not detail:
             return sorted([fn for fn, details in files])
+        if kwargs.get("_for_du"):
+            # info() looks in the named parent and takes the first match.
+            # Defer ambiguous sizes to it without changing cached entries.
+            seen = set()
+            result = []
+            for fn, details in files:
+                name = details["name"]
+                if not fn or "/" in fn or name in seen:
+                    details = {**details, "size": None}
+                seen.add(name)
+                result.append(details)
+            return result
         return [details for fn, details in files]
 
     def info(self, path, **kwargs):
@@ -224,6 +236,23 @@ class FTPFileSystem(AbstractFileSystem):
         except StopIteration as exc:
             raise FileNotFoundError(path) from exc
         return out
+
+    def du(self, path, total=True, maxdepth=None, withdirs=False, **kwargs):
+        if type(self) is not FTPFileSystem:
+            return super().du(
+                path, total=total, maxdepth=maxdepth, withdirs=withdirs, **kwargs
+            )
+
+        # FTP info() would list and scan the parent again for each entry.
+        kwargs.update(detail=True, _for_du=True)
+        files = self.find(path, maxdepth=maxdepth, withdirs=withdirs, **kwargs)
+        sizes = {}
+        for name, info in files.items():
+            # find() can return an empty dict for a single file.
+            if "name" not in info or info.get("size") is None:
+                info = self.info(name)
+            sizes[info["name"]] = info["size"]
+        return sum(sizes.values()) if total else sizes
 
     def get_file(self, rpath, lpath, **kwargs):
         rpath = self._strip_protocol(rpath)
