@@ -176,6 +176,36 @@ def test_du_reuses_listing(use_listings_cache):
     info.assert_not_called()
 
 
+@pytest.mark.parametrize("use_listings_cache", [False, True])
+@pytest.mark.parametrize("fn, name", [("/data/a", "/data/data/a"), ("", "/data/")])
+def test_du_nonstandard_name(use_listings_cache, fn, name):
+    with patch("fsspec.implementations.ftp.FTP"):
+        fs = FTPFileSystem("host", use_listings_cache=use_listings_cache)
+    fs.ftp.mlsd.side_effect = lambda path: (
+        [(fn, {"type": "file", "size": "1"})] if path == "/data" else []
+    )
+    expected = [{"name": name, "type": "file", "size": 1}]
+    assert fs.ls("/data") == expected
+    with pytest.raises(FileNotFoundError, match=f"^{name.rstrip('/')}$"):
+        fs.du("/data")
+    assert fs.ls("/data") == expected
+
+
+@pytest.mark.parametrize("use_listings_cache", [False, True])
+def test_du_duplicate_names(use_listings_cache):
+    with patch("fsspec.implementations.ftp.FTP"):
+        fs = FTPFileSystem("host", use_listings_cache=use_listings_cache)
+    fs.ftp.mlsd.side_effect = ftplib.error_perm
+    fs.ftp.dir.side_effect = _FakeDirFTP(
+        [
+            "-rw-r--r-- 1 user group 1 Dec 29 00:00 file",
+            "-rw-r--r-- 1 user group 2 Dec 29 00:00  file",
+        ]
+    ).dir
+    assert fs.du("/data", total=False) == {"/data/file": 1}
+    assert [info["size"] for info in fs.ls("/data")] == [1, 2]
+
+
 def test_du_single_file():
     with patch("fsspec.implementations.ftp.FTP"):
         fs = FTPFileSystem("host")
