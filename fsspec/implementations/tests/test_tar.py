@@ -165,6 +165,89 @@ def test_close_preserves_openfile_stream(tar_for_close):
     assert raw.closed
 
 
+def test_init_closes_owned_archive_on_invalid_tar(tmp_path, monkeypatch):
+    path = tmp_path / "corrupt.tar"
+    path.write_bytes(b"not a tar archive")
+    opened = []
+    real_open = fsspec.open
+
+    def tracking_open(*args, **kwargs):
+        of = real_open(*args, **kwargs)
+        opened.append(of)
+        return of
+
+    monkeypatch.setattr(fsspec, "open", tracking_open)
+    with pytest.raises(tarfile.TarError) as exc_info:
+        TarFileSystem(str(path))
+    assert exc_info.value is not None
+    assert len(opened) == 1
+    assert all(fobj.closed for fobj in opened[0].fobjects)
+    path.unlink()
+
+
+def test_init_closes_owned_archive_on_unknown_compression(tmp_path, monkeypatch):
+    path = tmp_path / "archive.tar"
+    path.write_bytes(b"not a tar archive")
+    opened = []
+    real_open = fsspec.open
+
+    def tracking_open(*args, **kwargs):
+        of = real_open(*args, **kwargs)
+        opened.append(of)
+        return of
+
+    monkeypatch.setattr(fsspec, "open", tracking_open)
+    with pytest.raises(KeyError) as exc_info:
+        TarFileSystem(str(path), compression="unknown")
+    assert exc_info.value is not None
+    assert len(opened) == 1
+    assert all(fobj.closed for fobj in opened[0].fobjects)
+    path.unlink()
+
+
+def test_init_closes_owned_archive_on_index_error(tar_for_close, monkeypatch):
+    opened = []
+    real_open = fsspec.open
+
+    def tracking_open(*args, **kwargs):
+        of = real_open(*args, **kwargs)
+        opened.append(of)
+        return of
+
+    def fail_index(self):
+        raise RuntimeError("index failed")
+
+    monkeypatch.setattr(fsspec, "open", tracking_open)
+    monkeypatch.setattr(TarFileSystem, "_index", fail_index)
+    with pytest.raises(RuntimeError, match="index failed") as exc_info:
+        TarFileSystem(tar_for_close)
+    assert exc_info.value is not None
+    assert len(opened) == 1
+    assert all(fobj.closed for fobj in opened[0].fobjects)
+
+
+def test_init_preserves_borrowed_stream_on_index_error(tar_for_close, monkeypatch):
+    def fail_index(self):
+        raise RuntimeError("index failed")
+
+    monkeypatch.setattr(TarFileSystem, "_index", fail_index)
+    with open(tar_for_close, "rb") as raw:
+        with pytest.raises(RuntimeError, match="index failed") as exc_info:
+            TarFileSystem(raw)
+        assert exc_info.value is not None
+        assert not raw.closed
+        raw.seek(0)
+        assert raw.read(1)
+
+
+def test_init_preserves_borrowed_stream_on_invalid_tar():
+    raw = BytesIO(b"not a tar archive")
+    with pytest.raises(tarfile.TarError) as exc_info:
+        TarFileSystem(raw)
+    assert exc_info.value is not None
+    assert not raw.closed
+
+
 def test_close_owned_archive_after_tar_close_error(tar_for_close, monkeypatch):
     fs = TarFileSystem(tar_for_close)
     raw = fs.of.fobjects[0]
