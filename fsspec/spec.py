@@ -45,6 +45,7 @@ if FORK_AVAILABLE:
         for cls in _registered_classes:
             cls._instantiation_lock = threading.RLock()
             cls._token_locks = {}
+            cls._loop_tokens.clear()
             cls._cache.clear()
             cls._pid = os.getpid()
 
@@ -87,7 +88,7 @@ class _Cached(type):
             cls._cache = weakref.WeakValueDictionary()
         else:
             cls._cache = {}
-        cls._last_loop = None
+        cls._loop_tokens = {}
         cls._pid = os.getpid()
         cls._instantiation_lock = threading.RLock()
         # locks of the tokens whose instance is being created, see __call__
@@ -126,12 +127,14 @@ class _Cached(type):
         if pid != cls._pid:
             with cls._instantiation_lock:
                 if pid != cls._pid:
+                    cls._loop_tokens.clear()
                     cls._cache.clear()
                     cls._token_locks.clear()
                     cls._pid = pid
 
         if not skip and cls.cachable:
             loop = None
+            base_token = token
             if (
                 cls.async_impl
                 and kwargs.get("asynchronous")
@@ -179,6 +182,7 @@ class _Cached(type):
                         strip_tokenize_options,
                         cache=True,
                         loop=loop,
+                        base_token=base_token,
                     )
                 except Exception as e:
                     token_lock.error = e
@@ -193,13 +197,21 @@ class _Cached(type):
         )
 
     def __create_instance(
-        cls, token, args, kwargs, strip_tokenize_options, cache, loop=None
+        cls,
+        token,
+        args,
+        kwargs,
+        strip_tokenize_options,
+        cache,
+        loop=None,
+        base_token=None,
     ):
         obj = super().__call__(*args, **kwargs, **strip_tokenize_options)
         # Setting _fs_token here causes some static linters to complain.
         obj._fs_token_ = token
         if loop is not None:
             obj._fs_loop_ref = weakref.ref(loop)
+            obj._fs_base_token = base_token
         obj.storage_args = args
         obj.storage_options = kwargs
         if obj.async_impl and obj.mirror_sync_methods:
@@ -215,28 +227,30 @@ class _Cached(type):
                 if inst is not None:
                     return inst
 
-                # Preserve current() on construction failure. On a loop
-                # switch, hold old entries until after unlocking because
-                # their finalizers can call back into the cache.
-                entries = ()
-                previous = cls._last_loop
-                # Weak caches already release unreferenced instances.
-                if (
-                    loop is not None
-                    and (previous is None or previous() is not loop)
-                    and not isinstance(cls._cache, weakref.WeakValueDictionary)
-                ):
-                    entries = list(cls._cache.items())
-                    cls._last_loop = obj._fs_loop_ref
-
+                # Publish before evicting the previous current() instance.
+                # Keep replaced objects alive until after unlocking, since
+                # their finalizers may re-enter the cache.
+                retired = [cls._cache.get(token)]
                 cls._cache[token] = obj
                 cls._latest = token
-                for key, fs in entries:
-                    ref = fs._fs_loop_ref
-                    if key != token and ref is not None:
+                if loop is not None and not isinstance(
+                    cls._cache, weakref.WeakValueDictionary
+                ):
+                    # Check one owner per loop, not every cached filesystem.
+                    for key, (ref, tokens) in list(cls._loop_tokens.items()):
                         owner = ref()
                         if owner is None or owner.is_closed():
-                            cls._cache.pop(key, None)
+                            cls._loop_tokens.pop(key, None)
+                            retired.extend(
+                                cls._cache.pop(old, None)
+                                for old in tokens
+                                if old != token
+                            )
+
+                    _, tokens = cls._loop_tokens.setdefault(
+                        id(loop), (obj._fs_loop_ref, set())
+                    )
+                    tokens.add(token)
         return obj
 
 
@@ -379,12 +393,21 @@ class AbstractFileSystem(metaclass=_Cached):
     def current(cls):
         """Return the most recently instantiated FileSystem
 
-        If no instance has been created, then create one with defaults
+        Prefer the running loop's instance of the same configuration when
+        available. If no instance has been created, create one with defaults.
         """
         inst = cls._cache.get(cls._latest)
-        if inst is not None:
-            return inst
-        return cls()
+        if inst is None:
+            return cls()
+        if inst._fs_loop_ref is not None:
+            try:
+                loop = asyncio.get_running_loop()
+            except RuntimeError:
+                return inst
+            local = cls._cache.get(tokenize(inst._fs_base_token, id(loop)))
+            if local is not None and local._fs_loop_ref() is loop:
+                return local
+        return inst
 
     @property
     def transaction(self):
@@ -1841,7 +1864,16 @@ class AbstractFileSystem(metaclass=_Cached):
         prevents Python's normal rules around garbage collection from working,
         until the instance is evicted or the cache is cleared.
         """
-        cls._cache.clear()
+        if isinstance(cls._cache, weakref.WeakValueDictionary):
+            cls._cache.clear()
+            return
+        with cls._instantiation_lock:
+            # Release strongly cached instances outside the lock so that
+            # their finalizers can use the cache.
+            retired = list(cls._cache.values())
+            cls._loop_tokens.clear()
+            cls._cache.clear()
+        del retired
 
     def created(self, path):
         """Return the created timestamp of a file as a datetime.datetime"""
