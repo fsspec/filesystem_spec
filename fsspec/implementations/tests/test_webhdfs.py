@@ -443,3 +443,80 @@ def test_ls_file_keeps_its_name(monkeypatch):
 
     assert fs.ls("/user/data.csv") == ["/user/data.csv"]
     assert fs.ls("/user/data.csv", detail=True)[0]["name"] == "/user/data.csv"
+
+
+class _RedirectingAdapter(requests.adapters.BaseAdapter):
+    """Answers the name-node with a redirect, and records every request sent."""
+
+    def __init__(self, location):
+        self.location = location
+        self.sent = []
+
+    def send(self, request, **kwargs):
+        self.sent.append(request)
+        response = requests.Response()
+        response.request = request
+        response.url = request.url
+        response.raw = None
+        response._content = b""
+        if len(self.sent) == 1:
+            response.status_code = 307
+            response.headers["Location"] = self.location
+        else:
+            response.status_code = 201
+        return response
+
+    def close(self):
+        pass
+
+
+def _write_through_redirect(location, **kwargs):
+    """Write a file with the name-node pointing the data-node hop at ``location``."""
+    fs = WebHDFS(
+        "namenode.example.com",
+        user="hdfsuser",
+        password="s3cr3t",
+        skip_instance_cache=True,
+        **kwargs,
+    )
+    adapter = _RedirectingAdapter(location)
+    fs.session.mount("http://", adapter)
+    fs.session.mount("https://", adapter)
+    with fs.open("/user/hdfsuser/afile", "wb") as f:
+        f.write(b"hello")
+    return adapter.sent[-1]
+
+
+@pytest.mark.parametrize(
+    "location",
+    [
+        "http://evil.example.com:50075/webhdfs/v1/afile?op=CREATE",
+        "http://namenode.example.com.evil.test:50075/webhdfs/v1/afile?op=CREATE",
+    ],
+    ids=["other-host", "suffix-of-the-host"],
+)
+def test_datanode_redirect_does_not_carry_credentials(location):
+    """A Location naming another host must not be handed the credentials."""
+    datanode = _write_through_redirect(location)
+
+    assert datanode.url.startswith(location.split("?")[0])
+    assert "Authorization" not in datanode.headers
+
+
+def test_datanode_redirect_keeps_credentials_on_the_same_host():
+    """Data nodes answer on other ports of the configured host, as before."""
+    datanode = _write_through_redirect(
+        "http://namenode.example.com:50075/webhdfs/v1/afile?op=CREATE"
+    )
+
+    assert datanode.headers["Authorization"].startswith("Basic ")
+
+
+def test_datanode_redirect_does_not_downgrade_credentials_to_http():
+    """TLS was asked for, so a plain-http data node gets no credentials."""
+    datanode = _write_through_redirect(
+        "http://namenode.example.com:50075/webhdfs/v1/afile?op=CREATE",
+        use_https=True,
+    )
+
+    assert "Authorization" not in datanode.headers

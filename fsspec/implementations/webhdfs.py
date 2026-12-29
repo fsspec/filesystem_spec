@@ -9,7 +9,7 @@ import time
 import uuid
 from contextlib import suppress
 from datetime import datetime
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 import requests
 
@@ -17,6 +17,25 @@ from ..spec import AbstractBufferedFile, AbstractFileSystem
 from ..utils import infer_storage_options, tokenize
 
 logger = logging.getLogger("webhdfs")
+
+
+def _no_auth(request):
+    """A ``requests`` auth handler that adds nothing, so the session's is unused."""
+    return request
+
+
+def _keeps_credentials(origin, location):
+    """Whether a request to ``location`` may still carry the session credentials.
+
+    Credentials stay on the host the caller configured, and stay on TLS once
+    the caller asked for it. Data nodes answer on other ports of those hosts,
+    so the port is not part of the comparison.
+    """
+    origin = urlsplit(origin)
+    target = urlsplit(location)
+    if (target.hostname or "") != (origin.hostname or ""):
+        return False
+    return origin.scheme != "https" or target.scheme == "https"
 
 
 class WebHDFS(AbstractFileSystem):
@@ -309,8 +328,7 @@ class WebHDFS(AbstractFileSystem):
         """Checksum info of file, giving method and result"""
         out = self._call("GETFILECHECKSUM", path=path, redirect=False)
         if "Location" in out.headers:
-            location = self._apply_proxy(out.headers["Location"])
-            out2 = self.session.get(location)
+            out2 = self._follow_location(out.headers["Location"])
             out2.raise_for_status()
             return out2.json()["FileChecksum"]
         else:
@@ -444,6 +462,23 @@ class WebHDFS(AbstractFileSystem):
                 location = location.replace(k, v, 1)
         return location
 
+    def _follow_location(self, location, method="get", **kwargs):
+        """Send a request to the data node named by a ``Location`` header.
+
+        ``_call`` asks for the redirect (``redirect=False``) so that a body can
+        be streamed straight to the data node, so requests never handles the
+        hop and its rule of dropping the session credentials once a redirect
+        leaves the origin never runs. Apply it here instead: the name-node
+        chooses this address, and one naming another host would otherwise be
+        handed the user's password or Kerberos ticket along with the data. What
+        the data node needs to authorize the request is the delegation token
+        the name-node puts in the location.
+        """
+        location = self._apply_proxy(location)
+        if not _keeps_credentials(self.url, location):
+            kwargs["auth"] = _no_auth
+        return self.session.request(method.upper(), location, **kwargs)
+
 
 class WebHDFile(AbstractBufferedFile):
     """A file living in HDFS over webHDFS"""
@@ -513,9 +548,11 @@ class WebHDFile(AbstractBufferedFile):
         # Exclusive creation ("xb") must fail on an existing file
         kwargs["overwrite"] = "false" if "x" in self.mode else "true"
         out = self.fs._call("CREATE", "PUT", self.path, redirect=False, **kwargs)
-        location = self.fs._apply_proxy(out.headers["Location"])
-        out2 = self.fs.session.put(
-            location, data=data, headers={"content-type": "application/octet-stream"}
+        out2 = self.fs._follow_location(
+            out.headers["Location"],
+            "put",
+            data=data,
+            headers={"content-type": "application/octet-stream"},
         )
         if self._remote_exception(out2) == "FileAlreadyExistsException":
             raise FileExistsError(self.path)
@@ -527,9 +564,9 @@ class WebHDFile(AbstractBufferedFile):
         kwargs = self.kwargs.copy()
         for attempt in range(self.append_retries + 1):
             out = self.fs._call("APPEND", "POST", self.path, redirect=False, **kwargs)
-            location = self.fs._apply_proxy(out.headers["Location"])
-            out2 = self.fs.session.post(
-                location,
+            out2 = self.fs._follow_location(
+                out.headers["Location"],
+                "post",
                 data=data,
                 headers={"content-type": "application/octet-stream"},
             )
@@ -554,8 +591,7 @@ class WebHDFile(AbstractBufferedFile):
         )
         out.raise_for_status()
         if "Location" in out.headers:
-            location = out.headers["Location"]
-            out2 = self.fs.session.get(self.fs._apply_proxy(location))
+            out2 = self.fs._follow_location(out.headers["Location"])
             return out2.content
         else:
             return out.content
