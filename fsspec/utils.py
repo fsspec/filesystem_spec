@@ -235,9 +235,6 @@ def seek_delimiter(file: IO[bytes], delimiter: bytes, blocksize: int) -> bool:
                 i = full.index(delimiter)
                 file.seek(file.tell() - (len(full) - i) + len(delimiter))
                 return True
-            elif len(current) < blocksize:
-                # end-of-file without delimiter
-                return False
         except (OSError, ValueError):
             pass
         last = full[-len(delimiter) :]
@@ -312,8 +309,20 @@ def read_block(
         length = end - start
 
     f.seek(offset)
+    first = f.read(length)
+    if not first or length is None or len(first) >= length:
+        return first
 
-    return f.read(length)
+    # A blocking read can stop short without having reached EOF.
+    parts = [first]
+    remaining = length - len(first)
+    while remaining:
+        chunk = f.read(remaining)
+        if not chunk:
+            break
+        parts.append(chunk)
+        remaining -= len(chunk)
+    return first[:0].join(parts)
 
 
 def tokenize(*args: Any, **kwargs: Any) -> str:
