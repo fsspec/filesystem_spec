@@ -958,7 +958,7 @@ class AbstractFileSystem(metaclass=_Cached):
         out = []
         for p, s, e in zip(paths, starts, ends):
             try:
-                out.append(self.cat_file(p, s, e, **kwargs))
+                out.append(self.cat_file(p, start=s, end=e, **kwargs))
             except Exception as e:
                 if on_error == "return":
                     out.append(e)

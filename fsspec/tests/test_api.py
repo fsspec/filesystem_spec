@@ -12,6 +12,24 @@ import fsspec
 from fsspec.implementations.memory import MemoryFile, MemoryFileSystem
 
 
+def test_cat_ranges_passes_offsets_by_keyword():
+    # A backend may accept other arguments before start and end (GH#1600).
+    class VersionedMemoryFileSystem(MemoryFileSystem):
+        def cat_file(self, path, version_id=None, start=None, end=None, **kwargs):
+            assert version_id == "current"
+            return super().cat_file(path, start=start, end=end, **kwargs)
+
+    fs = VersionedMemoryFileSystem(global_store=False, skip_instance_cache=True)
+    fs.pipe("/example", b"abcdefghij")
+
+    assert fs.cat_ranges(
+        ["/example", "/example"],
+        [None, -3],
+        [5, None],
+        version_id="current",
+    ) == [b"abcde", b"hij"]
+
+
 def test_idempotent():
     MemoryFileSystem.clear_instance_cache()
     fs = MemoryFileSystem()
