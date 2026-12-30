@@ -26,6 +26,9 @@ Enhancements
 
 Fixes
 
+- Run ``DirFileSystem`` transactions on the wrapped filesystem. Files written
+  within a transaction were visible at once and were kept when it was discarded.
+
 - Honor encoding, error handling and newline options in cached batch text reads,
   closing earlier readers if opening the batch fails.
 
