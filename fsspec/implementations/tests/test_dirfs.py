@@ -8,6 +8,7 @@ import pytest
 import fsspec
 from fsspec.asyn import AsyncFileSystem
 from fsspec.core import OpenFile, OpenFiles
+from fsspec.generic import GenericFileSystem
 from fsspec.implementations.asyn_wrapper import AsyncFileSystemWrapper
 from fsspec.implementations.dirfs import DirFileSystem
 from fsspec.implementations.local import LocalFileSystem
@@ -1232,3 +1233,29 @@ def test_dotdot_not_unwrapped_for_literal_backends(protocol):
     dirfs = DirFileSystem(path="root", fs=backend)
     assert dirfs.ls("../outside") == []
     assert backend.calls == ["root/../outside"]
+
+
+def test_dotdot_escape_rejected_for_generic_file_root(tmp_path):
+    # GenericFileSystem has no wrapped filesystem to unwrap; it
+    # dispatches on the protocol of the root, here the local one
+    root = tmp_path / "in"
+    root.mkdir()
+    (root / "ok.txt").write_bytes(b"inside")
+    (tmp_path / "secret.txt").write_bytes(b"outside")
+    dirfs = DirFileSystem(
+        path=f"file://{root}", fs=GenericFileSystem(default_method="current")
+    )
+    assert dirfs.cat_file("ok.txt") == b"inside"
+    with pytest.raises(ValueError, match="escapes the"):
+        dirfs.cat_file("../secret.txt")
+
+
+def test_dotdot_literal_for_generic_memory_root():
+    # the same dispatch to a literal-key backend is unchanged
+    mem = MemoryFileSystem()
+    mem.store.clear()
+    dirfs = DirFileSystem(
+        path="memory://generic-root", fs=GenericFileSystem(default_method="current")
+    )
+    dirfs.pipe_file("../outside", b"literal")
+    assert mem.cat_file("/generic-root/../outside") == b"literal"

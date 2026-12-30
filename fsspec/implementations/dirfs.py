@@ -49,7 +49,7 @@ def _protocols(fs):
         return set()
 
 
-def _resolves_dotdot(fs):
+def _resolves_dotdot(fs, root=None):
     """Whether ".." in paths handed to ``fs`` navigates a directory tree.
 
     Local and other path-based backends (FTP, SFTP, SMB, WebHDFS, HTTP,
@@ -57,7 +57,10 @@ def _resolves_dotdot(fs):
     root, so a root on one of them can be escaped. On object stores and
     in archives it is a literal path part. Pass-through wrappers hand
     paths on unchanged, so the filesystem at the bottom of the chain
-    decides.
+    decides. ``root`` is the rooted path paths are joined onto; it only
+    matters for a dispatching filesystem such as ``GenericFileSystem``,
+    which has no wrapped filesystem and instead picks the backend from
+    the protocol of the path handed to it, i.e. of the root.
     """
     seen = set()
     while fs is not None and id(fs) not in seen:
@@ -67,13 +70,29 @@ def _resolves_dotdot(fs):
             return True
         if protocols & _LITERAL_PROTOCOLS:
             return False
+        if "generic" in protocols:
+            # GenericFileSystem dispatches on the protocol of the path
+            # handed to it, which carries the root's protocol. A root
+            # without a protocol dispatches to the local filesystem,
+            # and an unknown root is treated as resolving, rather than
+            # leaving a possible escape open.
+            if root and "://" in str(root):
+                scheme = str(root).split("://", 1)[0].rsplit("::", 1)[-1]
+                return scheme.lower() in _RESOLVING_PROTOCOLS
+            return True
         if getattr(fs, "target_protocol", None) in _RESOLVING_PROTOCOLS:
             # e.g. a Dask client filesystem whose target only exists on
             # the workers, so there is no wrapped filesystem to unwrap.
             return True
         if isinstance(fs, AsyncFileSystemWrapper):
             fs = fs.sync_fs
-        elif isinstance(fs, (DirFileSystem, CachingFileSystem)):
+        elif isinstance(fs, DirFileSystem):
+            # the inner root carries the protocol a dispatching
+            # filesystem below it will see
+            if fs.path:
+                root = fs.path
+            fs = fs.fs
+        elif isinstance(fs, CachingFileSystem):
             fs = fs.fs
         else:
             # Other pass-through wrappers (e.g. the Dask worker
@@ -128,7 +147,7 @@ class DirFileSystem(AsyncFileSystem, ChainedFileSystem):
         self.path = fs._strip_protocol(path)
         self.fs = fs
         self.async_impl = fs.async_impl
-        self._guard_dotdot = _resolves_dotdot(fs)
+        self._guard_dotdot = _resolves_dotdot(fs, self.path)
 
     def _join(self, path):
         path = stringify_path(path)

@@ -7,6 +7,7 @@ import uuid
 import pytest
 
 import fsspec
+from fsspec.generic import GenericFileSystem
 from fsspec.implementations.local import LocalFileSystem
 from fsspec.implementations.memory import MemoryFileSystem
 from fsspec.mapping import FSMap
@@ -584,3 +585,18 @@ def test_dotdot_escape_rejected_for_resolving_backends(protocol):
     with pytest.raises(ValueError, match="escapes the"):
         m["../outside"] = b"data"
     assert backend.calls == []
+
+
+def test_dotdot_escape_rejected_for_generic_file_root(tmp_path):
+    # GenericFileSystem dispatches on the protocol of the root
+    root = tmp_path / "in"
+    root.mkdir()
+    (root / "ok").write_bytes(b"inside")
+    (tmp_path / "secret").write_bytes(b"outside")
+    m = FSMap(f"file://{root}", GenericFileSystem(default_method="current"))
+    assert m["ok"] == b"inside"
+    with pytest.raises(ValueError, match="escapes the"):
+        m["../secret"]
+    with pytest.raises(ValueError, match="escapes the"):
+        m["../secret"] = b"overwrite"
+    assert (tmp_path / "secret").read_bytes() == b"outside"
