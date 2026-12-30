@@ -26,6 +26,9 @@ Enhancements
 
 Fixes
 
+- Keep reading a blocking stream after a short read while locating a
+  delimiter or filling a requested block.
+
 - Honor encoding, error handling and newline options in cached batch text reads,
   closing earlier readers if opening the batch fails.
 

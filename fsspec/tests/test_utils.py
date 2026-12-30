@@ -210,6 +210,31 @@ def test_read_block_split_before_to_end(split_before):
     assert read_block(f, 0, None, b"\n", split_before) == data
 
 
+def test_delimited_block_continues_after_partial_reads():
+    class Capped(io.BytesIO):
+        def read(self, size=-1):
+            if size is not None and size > 0:
+                size = min(size, 2)
+            return super().read(size)
+
+    data = b"helloENDlongerENDlast"
+    stream = Capped(data)
+    stream.seek(1)
+    assert seek_delimiter(stream, b"END", 64)
+    assert stream.tell() == 8
+    assert read_block(Capped(data), 1, 6) == data[1:7]
+    for before in (False, True):
+        pieces = [
+            read_block(Capped(data), i, 5, b"END", before)
+            for i in range(0, len(data), 5)
+        ]
+        assert b"".join(pieces) == data
+        assert pieces == [
+            read_block(io.BytesIO(data), i, 5, b"END", before)
+            for i in range(0, len(data), 5)
+        ]
+
+
 def test_seek_delimiter_endline():
     f = io.BytesIO(b"123\n456\n789")
 
