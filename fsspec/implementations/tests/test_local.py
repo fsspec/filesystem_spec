@@ -1462,6 +1462,45 @@ def test_put_file_create_mode(tmp_path, as_uri, target_exists):
         assert target.read_bytes() == b"new data"
 
 
+@pytest.mark.parametrize("method", ["put_file", "pipe_file"])
+def test_create_mode_refuses_dangling_symlink(tmp_path, method):
+    # A dangling symlink looks absent to exists(), but writing through it
+    # would create its target, possibly outside the destination directory.
+    # mode="create" must refuse it and leave the target untouched.
+    source = tmp_path / "source"
+    source.write_bytes(b"new data")
+    (tmp_path / "outside").mkdir()
+    victim = tmp_path / "outside" / "victim"
+    link = tmp_path / "link"
+    try:
+        link.symlink_to(victim)
+    except OSError as e:
+        if "[WinError 1314]" in str(e):
+            pytest.skip("Windows requires developer mode for symlinks")
+        raise
+    fs = LocalFileSystem()
+    assert not fs.exists(str(link))
+    with pytest.raises(FileExistsError):
+        if method == "put_file":
+            fs.put_file(str(source), str(link), mode="create")
+        else:
+            fs.pipe_file(str(link), b"new data", mode="create")
+    assert not victim.exists()
+    assert link.is_symlink()
+
+
+def test_pipe_file_create_mode(tmp_path):
+    target = tmp_path / "target"
+    fs = LocalFileSystem()
+    fs.pipe_file(str(target), b"new data", mode="create")
+    assert target.read_bytes() == b"new data"
+    with pytest.raises(FileExistsError):
+        fs.pipe_file(str(target), b"other data", mode="create")
+    assert target.read_bytes() == b"new data"
+    fs.pipe_file(str(target), b"other data", mode="overwrite")
+    assert target.read_bytes() == b"other data"
+
+
 def test_put_file_to_dir(tmpdir):
     src_file = os.path.join(str(tmpdir), "src")
     target_dir = os.path.join(str(tmpdir), "target")

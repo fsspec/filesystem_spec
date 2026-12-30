@@ -158,9 +158,37 @@ class LocalFileSystem(AbstractFileSystem):
             return self.cp_file(path1, path2, **kwargs)
 
     def put_file(self, path1, path2, callback=None, mode="overwrite", **kwargs):
-        if mode == "create" and self.exists(path2):
-            raise FileExistsError(path2)
+        if mode == "create":
+            # exists() follows symlinks, so a dangling symlink at the
+            # destination looks absent and copyfile would write through it
+            # to its target. lexists() covers that case, and opening with
+            # "xb" (O_CREAT|O_EXCL) makes the check atomic rather than a
+            # check-then-truncate race.
+            if self.lexists(path2):
+                raise FileExistsError(path2)
+            src = self._strip_protocol(path1)
+            dst = self._strip_protocol(path2)
+            if self.auto_mkdir:
+                self.makedirs(self._parent(dst), exist_ok=True)
+            if self.isfile(src):
+                with open(src, "rb") as f1, open(dst, "xb") as f2:
+                    shutil.copyfileobj(f1, f2)
+                return None
+            if self.isdir(src):
+                self.mkdirs(dst, exist_ok=True)
+                return None
+            raise FileNotFoundError(src)
         return self.cp_file(path1, path2, **kwargs)
+
+    def pipe_file(self, path, value, mode="overwrite", **kwargs):
+        if mode == "create":
+            # As in put_file above: "xb" refuses a dangling symlink at
+            # ``path`` instead of writing through it to its target, which
+            # the exists() check in AbstractFileSystem.pipe_file misses.
+            with self.open(path, "xb", **kwargs) as f:
+                f.write(value)
+            return None
+        return super().pipe_file(path, value, mode=mode, **kwargs)
 
     def cat_ranges(
         self, paths, starts, ends, max_gap=None, on_error="return", **kwargs
