@@ -6,6 +6,7 @@ import os.path as osp
 import shutil
 import stat
 import tempfile
+from contextlib import suppress
 from functools import lru_cache
 
 from fsspec.compression import compr
@@ -13,8 +14,23 @@ from fsspec.core import get_compression
 from fsspec.utils import isfilelike, stringify_path
 
 from ..spec import AbstractFileSystem, _read_range
+from ..transaction import Transaction
 
 logger = logging.getLogger("fsspec.local")
+
+
+class _LocalTransaction(Transaction):
+    """Track the latest staged handle for each local directory entry."""
+
+    def __init__(self, fs, **kwargs):
+        super().__init__(fs, **kwargs)
+        self.staged = {}
+
+    def complete(self, commit=True):
+        try:
+            super().complete(commit)
+        finally:
+            self.staged.clear()
 
 
 class LocalFileSystem(AbstractFileSystem):
@@ -26,11 +42,18 @@ class LocalFileSystem(AbstractFileSystem):
         Whether, when opening a file, the directory containing it should
         be created (if it doesn't already exist). This is assumed by pyarrow
         code.
+
+    Notes
+    -----
+    Transactional appends stage a copy of the file's contents. Commit replaces
+    the target with the staged file. The last replacement determines the
+    contents when independent writers overlap.
     """
 
     root_marker = "/"
     protocol = "file", "local"
     local_file = True
+    transaction_type = _LocalTransaction
 
     def __init__(self, auto_mkdir=False, **kwargs):
         super().__init__(**kwargs)
@@ -442,21 +465,55 @@ class LocalFileOpener(io.IOBase):
 
     def _open(self):
         if self.f is None or self.f.closed:
-            if self.autocommit or "w" not in self.mode:
+            if self.autocommit or ("w" not in self.mode and "a" not in self.mode):
                 self.f = open(self.path, mode=self.mode)
                 if self.compression:
                     compress = compr[self.compression]
                     self.f = compress(self.f, mode=self.mode)
             else:
-                # TODO: check if path is writable?
-                i, name = tempfile.mkstemp()
-                os.close(i)  # we want normal open and normal buffered file
-                self.temp = name
-                self.f = open(name, mode=self.mode)
+                self._open_transactional()
             if "r" in self.mode:
                 self.size = self.f.seek(0, 2)
                 self.f.seek(0)
                 self.f.size = self.size
+
+    def _open_transactional(self):
+        transaction = getattr(self.fs, "_transaction", None)
+        if isinstance(transaction, _LocalTransaction) and self.fs._intrans:
+            target = self._transaction_target()
+            previous = transaction.staged.get(target)
+            if "a" in self.mode and previous is not None:
+                if not previous.closed:
+                    previous.flush()
+                self.f = open(previous.temp, mode=self.mode)
+                # Publish the shared stage only after earlier handles close.
+                self.temp, previous.temp = previous.temp, None
+            else:
+                self._stage_file()
+            transaction.staged[target] = self
+        else:
+            self._stage_file()
+
+    def _stage_file(self):
+        fd, name = tempfile.mkstemp()
+        os.close(fd)  # use a normal buffered file
+        try:
+            if "a" in self.mode:
+                with suppress(FileNotFoundError):
+                    shutil.copyfile(self.path, name)
+            self.f = open(name, mode=self.mode)
+        except BaseException:
+            with suppress(OSError):
+                os.remove(name)
+            raise
+        self.temp = name
+
+    def _transaction_target(self):
+        # Compare the directory entry that commit replaces. Resolve directory
+        # aliases while keeping the final name, since a rename replaces a
+        # leaf symlink rather than moving into the file it points to.
+        parent, name = osp.split(self.path)
+        return osp.normcase(osp.join(osp.realpath(parent), name))
 
     def _fetch_range(self, start, end):
         # probably only used by cached FS
@@ -493,6 +550,8 @@ class LocalFileOpener(io.IOBase):
             # object it was given, so buffered bytes and any trailer may still
             # be pending here. Windows also refuses to rename an open file.
             self.f.close()
+        if self.temp is None:
+            return
         try:
             # The temporary file replaces the target, so an existing file would
             # otherwise lose its mode (a 0o600 file became 0o644); keep it, as
@@ -524,7 +583,8 @@ class LocalFileOpener(io.IOBase):
             raise RuntimeError("Cannot discard if set to autocommit")
         if not self.f.closed:
             self.f.close()
-        os.remove(self.temp)
+        if self.temp is not None:
+            os.remove(self.temp)
 
     def readable(self) -> bool:
         return True

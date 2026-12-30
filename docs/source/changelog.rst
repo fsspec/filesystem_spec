@@ -26,6 +26,9 @@ Enhancements
 
 Fixes
 
+- Keep local append writes in the transaction's temporary file until commit.
+  Reopening the same path for append keeps earlier staged writes.
+
 - Honor encoding, error handling and newline options in cached batch text reads,
   closing earlier readers if opening the batch fails.
 
