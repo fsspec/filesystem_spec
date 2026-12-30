@@ -18,7 +18,7 @@ from typing import TYPE_CHECKING
 from .callbacks import DEFAULT_CALLBACK
 from .exceptions import FSTimeoutError
 from .implementations.local import LocalFileSystem, make_path_posix, trailing_sep
-from .spec import AbstractBufferedFile, AbstractFileSystem
+from .spec import AbstractBufferedFile, AbstractFileSystem, _walk_child_path
 from .utils import (
     check_contained,
     glob_translate,
@@ -985,7 +985,7 @@ class AsyncFileSystem(AbstractFileSystem):
 
         for d in dirs:
             async for _ in self._walk(
-                full_dirs[d],
+                _walk_child_path(path, full_dirs, d),
                 maxdepth=maxdepth,
                 detail=detail,
                 topdown=topdown,

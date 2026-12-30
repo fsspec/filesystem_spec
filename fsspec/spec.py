@@ -34,6 +34,23 @@ def make_instance(cls, args, kwargs):
     return cls(*args, **kwargs)
 
 
+def _walk_child_path(path, full_dirs, name):
+    """Full path of a walk() subdirectory.
+
+    Names the caller added to dirnames (a directory it created or renamed
+    to, as os.walk allows) are not in ``full_dirs``, so join them onto the
+    parent. Reuse a listed sibling's prefix when there is one, so the
+    spelling matches the listed children (e.g. a memory root of "" lists
+    children as "/name").
+    """
+    if name in full_dirs:
+        return full_dirs[name]
+    if full_dirs:
+        sibling_name, sibling_path = next(iter(full_dirs.items()))
+        return sibling_path[: len(sibling_path) - len(sibling_name)] + name
+    return f"{path.rstrip('/')}/{name}" if path else name
+
+
 FORK_AVAILABLE = hasattr(os, "register_at_fork")
 
 
@@ -565,7 +582,7 @@ class AbstractFileSystem(metaclass=_Cached):
 
         for d in dirs:
             yield from self.walk(
-                full_dirs[d],
+                _walk_child_path(path, full_dirs, d),
                 maxdepth=maxdepth,
                 detail=detail,
                 topdown=topdown,
