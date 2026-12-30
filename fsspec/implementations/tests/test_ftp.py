@@ -341,6 +341,24 @@ def test_makedirs_existing_file(ftp_writable, exist_ok):
     assert not fs.isdir("/afile")
 
 
+def test_mv_directory_invalidates_cached_children(ftp_writable):
+    fs = FTPFileSystem(*ftp_writable)
+    fs.mkdir("/incoming/run")
+    fs.pipe("/incoming/run/data", b"payload")
+    assert fs.isfile("/incoming/run/data")
+    assert fs.isdir("/incoming/run")
+    fs.mkdir("/archive")
+    assert fs.ls("/archive") == []
+    fs.rmdir("/archive")
+
+    fs.mv("/incoming", "/archive")
+
+    assert not fs.isfile("/incoming/run/data")
+    assert not fs.isdir("/incoming/run")
+    assert fs.isdir("/archive/run")
+    assert fs.cat_file("/archive/run/data") == b"payload"
+
+
 def test_rm_get_recursive(ftp_writable, tmpdir):
     tmpdir = str(tmpdir)
     host, port, user, pw = ftp_writable

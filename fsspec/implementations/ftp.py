@@ -335,6 +335,10 @@ class FTPFileSystem(AbstractFileSystem):
         self.ftp.rename(path1, path2)
         self.invalidate_cache(self._parent(path1))
         self.invalidate_cache(self._parent(path2))
+        # A directory rename also changes every listing below either name.
+        for path in list(self.dircache):
+            if path in (path1, path2) or path.startswith((path1 + "/", path2 + "/")):
+                self.invalidate_cache(path)
 
     def __del__(self):
         self.ftp.close()
