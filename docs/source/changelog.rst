@@ -26,6 +26,8 @@ Enhancements
 
 Fixes
 
+- Drop stale FTP directory listings under both paths after a rename.
+
 - Honor encoding, error handling and newline options in cached batch text reads,
   closing earlier readers if opening the batch fails.
 
