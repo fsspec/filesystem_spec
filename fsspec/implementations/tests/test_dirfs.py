@@ -8,6 +8,7 @@ import pytest
 import fsspec
 from fsspec.asyn import AsyncFileSystem
 from fsspec.core import OpenFile, OpenFiles
+from fsspec.generic import GenericFileSystem
 from fsspec.implementations.asyn_wrapper import AsyncFileSystemWrapper
 from fsspec.implementations.dirfs import DirFileSystem
 from fsspec.implementations.local import LocalFileSystem
@@ -1176,3 +1177,85 @@ def test_custom_pathlike_join_spelling(pathlike_dirfs, path):
 def test_join_bytes_still_unsupported(pathlike_dirfs):
     with pytest.raises(TypeError):
         pathlike_dirfs._join(b"file")
+
+
+class _ProtocolFileSystem(AbstractFileSystem):
+    """A recording filesystem that only claims to speak a protocol."""
+
+    def __init__(self, protocol, wrapped=None, target_protocol=None):
+        super().__init__()
+        self.protocol = protocol
+        self.fs = wrapped
+        self.target_protocol = target_protocol
+        self.calls = []
+
+    def ls(self, path, detail=True, **kwargs):
+        self.calls.append(path)
+        return []
+
+
+@pytest.mark.parametrize(
+    "protocol",
+    ["ftp", "github", "http", "https", "jupyter", "sftp", "smb", "ssh", "webhdfs"],
+)
+def test_dotdot_escape_rejected_for_resolving_backends(protocol):
+    backend = _ProtocolFileSystem(protocol)
+    dirfs = DirFileSystem(path="root", fs=backend)
+    with pytest.raises(ValueError, match="escapes the"):
+        dirfs.ls("../outside")
+    assert backend.calls == []
+    # ".." that stays within the root is still passed through
+    assert dirfs.ls("a/../b") == []
+    assert backend.calls == ["root/a/../b"]
+
+
+def test_dotdot_escape_rejected_behind_pass_through_wrapper():
+    backend = _ProtocolFileSystem("sftp")
+    wrapper = _ProtocolFileSystem("wrapper", wrapped=backend)
+    dirfs = DirFileSystem(path="root", fs=wrapper)
+    with pytest.raises(ValueError, match="escapes the"):
+        dirfs.ls("../outside")
+
+
+def test_dotdot_escape_rejected_for_target_protocol():
+    # e.g. a Dask client filesystem: the target exists only on workers
+    wrapper = _ProtocolFileSystem("dask", target_protocol="sftp")
+    dirfs = DirFileSystem(path="root", fs=wrapper)
+    with pytest.raises(ValueError, match="escapes the"):
+        dirfs.ls("../outside")
+
+
+@pytest.mark.parametrize("protocol", ["libarchive", "reference", "tar", "zip"])
+def test_dotdot_not_unwrapped_for_literal_backends(protocol):
+    # the wrapped filesystem holds archive/reference data; user paths
+    # are literal keys, so ".." cannot escape through it
+    backend = _ProtocolFileSystem(protocol, wrapped=LocalFileSystem())
+    dirfs = DirFileSystem(path="root", fs=backend)
+    assert dirfs.ls("../outside") == []
+    assert backend.calls == ["root/../outside"]
+
+
+def test_dotdot_escape_rejected_for_generic_file_root(tmp_path):
+    # GenericFileSystem has no wrapped filesystem to unwrap; it
+    # dispatches on the protocol of the root, here the local one
+    root = tmp_path / "in"
+    root.mkdir()
+    (root / "ok.txt").write_bytes(b"inside")
+    (tmp_path / "secret.txt").write_bytes(b"outside")
+    dirfs = DirFileSystem(
+        path=f"file://{root}", fs=GenericFileSystem(default_method="current")
+    )
+    assert dirfs.cat_file("ok.txt") == b"inside"
+    with pytest.raises(ValueError, match="escapes the"):
+        dirfs.cat_file("../secret.txt")
+
+
+def test_dotdot_literal_for_generic_memory_root():
+    # the same dispatch to a literal-key backend is unchanged
+    mem = MemoryFileSystem()
+    mem.store.clear()
+    dirfs = DirFileSystem(
+        path="memory://generic-root", fs=GenericFileSystem(default_method="current")
+    )
+    dirfs.pipe_file("../outside", b"literal")
+    assert mem.cat_file("/generic-root/../outside") == b"literal"

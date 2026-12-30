@@ -46,8 +46,8 @@ class FSMap(MutableMapping):
         from .implementations.dirfs import _resolves_dotdot
 
         self.fs = fs
-        self._guard_dotdot = _resolves_dotdot(fs)
         self.root = fs._strip_protocol(root)
+        self._guard_dotdot = _resolves_dotdot(fs, self.root)
         self._root_key_to_str = fs._strip_protocol(posixpath.join(root, "x"))[:-1]
         if missing_exceptions is None:
             missing_exceptions = (
