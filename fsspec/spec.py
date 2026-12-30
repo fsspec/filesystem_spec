@@ -1366,6 +1366,12 @@ class AbstractFileSystem(metaclass=_Cached):
             raise FileNotFoundError(path)
         return sorted(out)
 
+    def _mv_pair_is_noop(self, path1, path2):
+        """Whether moving path1 onto path2 would only copy a path onto itself"""
+        src = self._strip_protocol(path1).rstrip("/")
+        dst = self._strip_protocol(path2).rstrip("/")
+        return src == dst or dst == self._parent(src)
+
     def mv(self, path1, path2, recursive=False, maxdepth=None, **kwargs):
         """Move file(s) from one location to another"""
         same = path1 == path2
@@ -1376,7 +1382,11 @@ class AbstractFileSystem(metaclass=_Cached):
             dst = self._strip_protocol(path2).rstrip("/")
             if dst.startswith(src + "/"):
                 raise ValueError(f"Cannot move {path1!r} into itself, to {path2!r}")
-            same = src == dst
+            # The destination can name the directory the source already lives
+            # in, as in mv("/d/a", "/d/"): copy() then writes the file onto
+            # itself and the source cleanup deletes it, so treat it as a
+            # no-op the same way an identical source and target are.
+            same = src == dst or dst == self._parent(src)
         if same:
             logger.debug("%s mv: The paths are the same, so no files were moved.", self)
         else:
@@ -1385,7 +1395,7 @@ class AbstractFileSystem(metaclass=_Cached):
                 moves = [
                     (source, target)
                     for source, target in zip(path1, path2, strict=True)
-                    if self._strip_protocol(source) != self._strip_protocol(target)
+                    if not self._mv_pair_is_noop(source, target)
                 ]
                 if not moves:
                     return
