@@ -1176,3 +1176,46 @@ def test_custom_pathlike_join_spelling(pathlike_dirfs, path):
 def test_join_bytes_still_unsupported(pathlike_dirfs):
     with pytest.raises(TypeError):
         pathlike_dirfs._join(b"file")
+
+
+@pytest.mark.parametrize("protocol", ["file", "memory"])
+def test_transaction_commits(protocol, tmp_path):
+    root = tmp_path.as_posix()
+    fs = fsspec.filesystem(protocol)
+    fs.makedirs(root, exist_ok=True)
+    dirfs = DirFileSystem(root, fs)
+
+    with dirfs.transaction:
+        with dirfs.open("file", "wb") as f:
+            f.write(b"data")
+        assert not dirfs.exists("file")
+
+    assert dirfs.cat_file("file") == b"data"
+
+
+@pytest.mark.parametrize("protocol", ["file", "memory"])
+def test_transaction_discards_on_error(protocol, tmp_path):
+    root = tmp_path.as_posix()
+    fs = fsspec.filesystem(protocol)
+    fs.makedirs(root, exist_ok=True)
+    dirfs = DirFileSystem(root, fs)
+
+    with pytest.raises(RuntimeError):
+        with dirfs.transaction:
+            with dirfs.open("file", "wb") as f:
+                f.write(b"data")
+            raise RuntimeError
+
+    assert not dirfs.exists("file")
+
+
+def test_start_and_end_transaction(tmp_path):
+    dirfs = DirFileSystem(tmp_path.as_posix(), LocalFileSystem())
+
+    dirfs.start_transaction()
+    with dirfs.open("file", "wb") as f:
+        f.write(b"data")
+    assert not dirfs.exists("file")
+
+    dirfs.end_transaction()
+    assert dirfs.cat_file("file") == b"data"

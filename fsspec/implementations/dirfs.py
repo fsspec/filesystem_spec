@@ -470,6 +470,17 @@ class DirFileSystem(AsyncFileSystem, ChainedFileSystem):
     def __repr__(self):
         return f"{self.__class__.__qualname__}(path='{self.path}', fs={self.fs})"
 
+    # Files are opened on the wrapped filesystem, so it has to run the transaction.
+    @property
+    def transaction(self):
+        return self.fs.transaction
+
+    def start_transaction(self):
+        return self.fs.start_transaction()
+
+    def end_transaction(self):
+        return self.fs.end_transaction()
+
     def open(
         self,
         path,
