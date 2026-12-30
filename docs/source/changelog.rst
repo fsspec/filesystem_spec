@@ -26,6 +26,8 @@ Enhancements
 
 Fixes
 
+- Support reading and globbing extended-length Windows paths (dask/dask#10430).
+
 - Honor encoding, error handling and newline options in cached batch text reads,
   closing earlier readers if opening the batch fails.
 

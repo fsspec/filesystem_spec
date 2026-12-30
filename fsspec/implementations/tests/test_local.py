@@ -1663,6 +1663,29 @@ def test_local_glob_is_unaffected_by_the_forward_slash_translator(tmp_path):
     assert all("\\" not in p for p in fs.glob(f"{root}/**"))
 
 
+@pytest.mark.skipif(not WIN, reason="Windows extended-length paths")
+@pytest.mark.parametrize("pattern", ["data.csv", "dat?.csv", "*.csv"])
+def test_extended_length_paths(tmp_path, pattern):
+    fs = LocalFileSystem()
+    # Exceed MAX_PATH while staying below the per-component limit.
+    root = Path("\\\\?\\" + str(tmp_path))
+    folder = root / ("d" * 180)
+    folder.mkdir()
+    path = folder / ("x" * 90 + "data.csv")
+    try:
+        path.write_bytes(b"col\n7\n")
+        target = str(folder / ("x" * 90 + pattern))
+        assert fs.info(str(path))["size"] == 6
+        assert fs.isfile(str(path))
+        assert fs.isdir(str(folder))
+        assert fs.glob(target) == [path.as_posix()]
+        with fsspec.open_files([target])[0] as f:
+            assert f.read() == b"col\n7\n"
+    finally:
+        path.unlink(missing_ok=True)
+        folder.rmdir()
+
+
 @pytest.mark.skipif(not WIN, reason="a native backslash pattern only exists on Windows")
 def test_a_native_windows_pattern_is_normalised_before_the_translator_sees_it(tmp_path):
     """Why fixing `seps` to "/" cannot affect a local path.

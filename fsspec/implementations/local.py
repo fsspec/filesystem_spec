@@ -17,6 +17,13 @@ from ..spec import AbstractFileSystem, _read_range
 logger = logging.getLogger("fsspec.local")
 
 
+def _native_path(path):
+    # Unlike ordinary Windows paths, extended-length paths require backslashes.
+    if os.name == "nt" and isinstance(path, str) and path.startswith("//?/"):
+        return path.replace("/", "\\")
+    return path
+
+
 class LocalFileSystem(AbstractFileSystem):
     """Interface to files on local storage
 
@@ -62,7 +69,7 @@ class LocalFileSystem(AbstractFileSystem):
         path_info = self.info(path)
         infos = []
         if path_info["type"] == "directory":
-            with os.scandir(path) as it:
+            with os.scandir(_native_path(path)) as it:
                 for f in it:
                     try:
                         # Only get the info if requested since it is a bit expensive (the stat call inside)
@@ -99,10 +106,11 @@ class LocalFileSystem(AbstractFileSystem):
         else:
             # str or path-like
             path = self._strip_protocol(path)
-            out = os.stat(path, follow_symlinks=False)
+            native = _native_path(path)
+            out = os.stat(native, follow_symlinks=False)
             link = stat.S_ISLNK(out.st_mode)
             if link:
-                out = os.stat(path, follow_symlinks=True)
+                out = os.stat(native, follow_symlinks=True)
             size = out.st_size
             if stat.S_ISDIR(out.st_mode):
                 t = "directory"
@@ -124,11 +132,11 @@ class LocalFileSystem(AbstractFileSystem):
         for field in ["mode", "uid", "gid", "mtime", "ino", "nlink"]:
             result[field] = getattr(out, f"st_{field}")
         if link:
-            result["destination"] = os.readlink(path)
+            result["destination"] = os.readlink(_native_path(path))
         return result
 
     def lexists(self, path, **kwargs):
-        return osp.lexists(self._strip_protocol(path))
+        return osp.lexists(_native_path(self._strip_protocol(path)))
 
     def cp_file(self, path1, path2, **kwargs):
         path1 = self._strip_protocol(path1)
@@ -144,11 +152,11 @@ class LocalFileSystem(AbstractFileSystem):
 
     def isfile(self, path):
         path = self._strip_protocol(path)
-        return os.path.isfile(path)
+        return os.path.isfile(_native_path(path))
 
     def isdir(self, path):
         path = self._strip_protocol(path)
-        return os.path.isdir(path)
+        return os.path.isdir(_native_path(path))
 
     def get_file(self, path1, path2, callback=None, **kwargs):
         if isfilelike(path2):
@@ -220,7 +228,7 @@ class LocalFileSystem(AbstractFileSystem):
         os.symlink(src, dst, **kwargs)
 
     def islink(self, path) -> bool:
-        return os.path.islink(self._strip_protocol(path))
+        return os.path.islink(_native_path(self._strip_protocol(path)))
 
     def rm_file(self, path):
         os.remove(self._strip_protocol(path))
@@ -443,7 +451,7 @@ class LocalFileOpener(io.IOBase):
     def _open(self):
         if self.f is None or self.f.closed:
             if self.autocommit or "w" not in self.mode:
-                self.f = open(self.path, mode=self.mode)
+                self.f = open(_native_path(self.path), mode=self.mode)
                 if self.compression:
                     compress = compr[self.compression]
                     self.f = compress(self.f, mode=self.mode)
