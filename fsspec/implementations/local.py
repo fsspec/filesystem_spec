@@ -204,6 +204,11 @@ class LocalFileSystem(AbstractFileSystem):
         path1 = self._strip_protocol(path1)
         path2 = self._strip_protocol(path2)
 
+        if self._mv_pair_is_noop(path1, path2):
+            # The destination names the directory the source already lives in,
+            # so there is nothing to move and nothing may be removed.
+            return
+
         if self.auto_mkdir:
             self.makedirs(self._parent(path2), exist_ok=True)
 

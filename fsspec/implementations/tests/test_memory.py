@@ -472,6 +472,104 @@ def test_mv_recursive_maxdepth_keeps_deeper_files(m):
     assert m.cat("/src/sub/deeper/low.txt") == b"low"
 
 
+def test_mv_empty_directory_nonrecursive(m):
+    # Non-recursive copy does not copy directories (see
+    # test_cp_empty_directory), so mv must not remove the source either:
+    # it previously deleted the empty directory without creating the
+    # destination.
+    m.mkdir("/empty")
+    m.mv("/empty", "/empty2")
+    assert m.isdir("/empty")
+    assert not m.exists("/empty2")
+
+    m.mv("/empty/", "/empty2")
+    assert m.isdir("/empty")
+    assert not m.exists("/empty2")
+
+    m.mkdir("/dst")
+    m.mv("/empty", "/dst")
+    assert m.isdir("/empty")
+    assert not m.exists("/dst/empty")
+
+
+def test_mv_glob_nonrecursive_keeps_directories(m):
+    m.pipe_file("/src/a.txt", b"a")
+    m.mkdir("/src/empty")
+    m.pipe_file("/src/sub/b.txt", b"b")
+    m.mkdir("/dst")
+
+    m.mv("/src/*", "/dst")
+
+    assert m.cat("/dst/a.txt") == b"a"
+    assert not m.exists("/src/a.txt")
+    # directories were not copied, so they stay where they were
+    assert m.isdir("/src/empty")
+    assert m.cat("/src/sub/b.txt") == b"b"
+    assert not m.exists("/dst/empty")
+    assert not m.exists("/dst/sub")
+
+
+def test_mv_nonempty_directory_nonrecursive_raises(m):
+    m.mkdir("/dir")
+    m.pipe_file("/dir/a.txt", b"a")
+    with pytest.raises(OSError, match="Directory not empty"):
+        m.mv("/dir", "/dir2")
+    assert m.cat("/dir/a.txt") == b"a"
+    assert not m.exists("/dir2")
+
+    # an implicit directory, with no explicit entry of its own
+    m.pipe_file("/implicit/a.txt", b"a")
+    with pytest.raises(OSError, match="Directory not empty"):
+        m.mv("/implicit", "/implicit2")
+    assert m.cat("/implicit/a.txt") == b"a"
+    assert not m.exists("/implicit2")
+
+
+def test_mv_empty_directory_recursive_maxdepth(m):
+    # copy() also leaves directories out when maxdepth is set, so the
+    # maxdepth cleanup must not remove an empty directory it did not copy.
+    m.mkdir("/empty")
+    m.mv("/empty", "/empty2", recursive=True, maxdepth=1)
+    assert m.isdir("/empty")
+    assert not m.exists("/empty2")
+
+    m.pipe({"/src/a.txt": b"a", "/src/b.txt": b"b"})
+    m.mkdir("/src/empty")
+    m.mv("/src", "/dst", recursive=True, maxdepth=1)
+    assert m.cat("/dst/a.txt") == b"a"
+    assert m.cat("/dst/b.txt") == b"b"
+    assert not m.exists("/src/a.txt")
+    assert m.isdir("/src/empty")
+    assert not m.exists("/dst/empty")
+
+
+def test_mv_nonrecursive_checks_source_once(m, monkeypatch):
+    # mv classifies the source itself, so it must not hand the source to
+    # copy() to expand and classify a second time: isdir() is an info()
+    # request on filesystems where that is a round trip.
+    m.pipe_file("/a.txt", b"a")
+    checked = []
+    isdir = m.isdir
+
+    def counting_isdir(path):
+        checked.append(path)
+        return isdir(path)
+
+    monkeypatch.setattr(m, "isdir", counting_isdir)
+    m.mv("/a.txt", "/b.txt")
+
+    assert m.cat("/b.txt") == b"a"
+    assert checked.count("/a.txt") == 1
+
+
+def test_mv_recursive_maxdepth_removes_copied_directories(m):
+    m.pipe({"/src/a.txt": b"a", "/src/sub/b.txt": b"b"})
+    m.mv("/src", "/dst", recursive=True, maxdepth=2)
+    assert m.cat("/dst/a.txt") == b"a"
+    assert m.cat("/dst/sub/b.txt") == b"b"
+    assert not m.exists("/src")
+
+
 def test_mv_same_paths(m):
     m.mkdir("src")
     m.touch("src/file.txt")

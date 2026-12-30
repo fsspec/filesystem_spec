@@ -2094,6 +2094,37 @@ def test_mv_same_path_spelled_differently_keeps_the_file(m):
     assert m.cat("/mvsame/f") == b"data"
 
 
+def test_mv_file_into_its_own_directory_keeps_the_file(m):
+    m.pipe("/mvsameparent/a", b"data")
+    m.mv("/mvsameparent/a", "/mvsameparent/")
+    assert m.cat("/mvsameparent/a") == b"data"
+
+    m.mv("/mvsameparent/a", "/mvsameparent")
+    assert m.cat("/mvsameparent/a") == b"data"
+
+    m.pipe({"/mvsameparent/b": b"b", "/mvsameparent/c": b"c"})
+    m.mv(["/mvsameparent/b", "/mvsameparent/c"], ["/mvsameparent/", "/mvsameparent2/c"])
+    assert m.cat("/mvsameparent/b") == b"b"
+    assert m.cat("/mvsameparent2/c") == b"c"
+
+
+def test_mv_file_into_its_own_directory_keeps_the_file_local(tmp_path):
+    fs = LocalFileSystem()
+    (tmp_path / "d").mkdir()
+    src = tmp_path / "d" / "a"
+    src.write_bytes(b"data")
+
+    fs.mv(str(src), str(tmp_path / "d") + "/")
+    assert src.read_bytes() == b"data"
+
+    fs.mv(str(src), str(tmp_path / "d"))
+    assert src.read_bytes() == b"data"
+
+    fs.mv(str(src), str(tmp_path / "moved"))
+    assert (tmp_path / "moved").read_bytes() == b"data"
+    assert not src.exists()
+
+
 def test_mv_into_own_subdirectory_is_refused(m):
     m.pipe({"/mvnest/f": b"f", "/mvnest/g": b"g"})
     with pytest.raises(ValueError, match="into itself"):
