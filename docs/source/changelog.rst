@@ -26,6 +26,9 @@ Enhancements
 
 Fixes
 
+- Refuse ``mode="create"`` writes in ``LocalFileSystem.put_file`` and
+  ``pipe_file`` when the destination is a dangling symlink, instead of
+  writing through it to its target.
 - Honor encoding, error handling and newline options in cached batch text reads,
   closing earlier readers if opening the batch fails.
 
