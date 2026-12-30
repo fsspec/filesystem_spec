@@ -701,7 +701,15 @@ class AbstractFileSystem(metaclass=_Cached):
             tuple(sep + "**" for sep in seps)
         )
         idx_star = path.find("*") if path.find("*") >= 0 else len(path)
-        idx_qmark = path.find("?") if path.find("?") >= 0 else len(path)
+        # The question mark in a Windows extended-length prefix is literal.
+        start = (
+            4
+            if os.name == "nt" and path.startswith("//?/") and self._isfilestore()
+            else 0
+        )
+        idx_qmark = path.find("?", start)
+        if idx_qmark < 0:
+            idx_qmark = len(path)
         idx_brace = path.find("[") if path.find("[") >= 0 else len(path)
 
         min_idx = min(idx_star, idx_qmark, idx_brace)
@@ -709,7 +717,7 @@ class AbstractFileSystem(metaclass=_Cached):
         detail = kwargs.pop("detail", False)
         withdirs = kwargs.pop("withdirs", True)
 
-        if not has_magic(path):
+        if min_idx == len(path):
             if self.exists(path, **kwargs):
                 if not detail:
                     return [path]
