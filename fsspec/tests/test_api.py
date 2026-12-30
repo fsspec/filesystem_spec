@@ -496,3 +496,26 @@ def test_walk(m):
     assert mock.onerror.call_args.kwargs == {}
     assert len(mock.onerror.call_args.args) == 1
     assert isinstance(mock.onerror.call_args.args[0], FileNotFoundError)
+
+
+def test_walk_added_and_renamed_dirs(m):
+    # os.walk lets the caller inform walk() about directories it creates
+    # or renames before walk() resumes; those names were not in the
+    # original listing.
+    m.pipe_file("/a/x.txt", b"x")
+    seen = []
+    for root, dirs, files in m.walk("/a"):
+        seen.append((root, list(dirs), list(files)))
+        if root == "/a" and "newdir" not in dirs:
+            m.pipe_file("/a/newdir/y.txt", b"y")
+            dirs.append("newdir")
+    assert ("/a/newdir", [], ["y.txt"]) in seen
+
+    m.pipe_file("/b/old/y.txt", b"y")
+    seen = []
+    for root, dirs, files in m.walk("/b"):
+        seen.append((root, list(dirs), list(files)))
+        if root == "/b":
+            m.mv("/b/old", "/b/new", recursive=True)
+            dirs[:] = ["new"]
+    assert ("/b/new", [], ["y.txt"]) in seen
