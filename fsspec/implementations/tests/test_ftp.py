@@ -361,7 +361,7 @@ def test_rm_get_recursive(ftp_writable, tmpdir):
 
 class _FakeDirFTP:
     """Minimal stand-in for ftplib.FTP whose .dir(path, callback) replays
-    a canned `ls -l` style listing — enough to exercise the _mlsd2 parser
+    a canned LIST response — enough to exercise the _mlsd2 parser
     without needing an FTP server that disables MLSD."""
 
     def __init__(self, lines):
@@ -412,6 +412,27 @@ def test_mlsd2_parses_filename_with_spaces():
     # _mlsd2 itself reports "dir"; ls() promotes it to "directory" later.
     assert out[1][1]["type"] == "dir"
     assert out[2][1]["size"] == "100"
+
+
+def test_mlsd2_parses_windows_listing():
+    ftp = _FakeDirFTP(
+        [
+            "09-27-20  08:55AM             56006477 Address Points.zip",
+            "10-06-20  12:08PM                  857 Area 12 Final GIS Data 2020.zip",
+            "10-07-20  01:30PM       <DIR>          Map   data",
+        ]
+    )
+    assert _mlsd2(ftp, "/data") == [
+        (
+            "Address Points.zip",
+            {"modify": "09-27-20 08:55AM", "size": "56006477", "type": "file"},
+        ),
+        (
+            "Area 12 Final GIS Data 2020.zip",
+            {"modify": "10-06-20 12:08PM", "size": "857", "type": "file"},
+        ),
+        ("Map   data", {"modify": "10-07-20 01:30PM", "size": "0", "type": "dir"}),
+    ]
 
 
 def test_mlsd2_parses_symlink_name_without_target():
