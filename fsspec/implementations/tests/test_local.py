@@ -586,6 +586,127 @@ def test_commit_discard(tmpdir):
         assert not fs.exists(tmpdir + "/bfile")
 
 
+@pytest.mark.parametrize("mode", ["xb", "x+b"])
+@pytest.mark.parametrize("rollback", [False, True], ids=["commit", "discard"])
+def test_transactional_exclusive_create(tmp_path, mode, rollback):
+    fs = LocalFileSystem(skip_instance_cache=True)
+    path = tmp_path / "data"
+    with (
+        pytest.raises(RuntimeError, match="discard transaction")
+        if rollback
+        else nullcontext()
+    ):
+        with fs.transaction:
+            with fs.open(path, mode) as f:
+                f.write(b"staged")
+                if "+" in mode:
+                    f.seek(0)
+                    assert f.read() == b"staged"
+            assert not path.exists()
+            if rollback:
+                raise RuntimeError("discard transaction")
+
+    if rollback:
+        assert not list(tmp_path.iterdir())
+    else:
+        assert path.read_bytes() == b"staged"
+        assert list(tmp_path.iterdir()) == [path]
+
+
+@pytest.mark.parametrize("reopen_mode", [None, "ab", "r+b"])
+def test_transactional_exclusive_create_conflict(tmp_path, reopen_mode):
+    fs = LocalFileSystem(skip_instance_cache=True)
+    path = tmp_path / "data"
+    with pytest.raises(FileExistsError), fs.transaction:
+        with fs.open(path, "xb") as f:
+            f.write(b"staged")
+        if reopen_mode is not None:
+            with fs.open(path, reopen_mode) as f:
+                f.write(b"more")
+        path.write_bytes(b"another writer")
+
+    assert path.read_bytes() == b"another writer"
+    assert list(tmp_path.iterdir()) == [path]
+    assert fs._transaction is None
+
+
+def test_transactional_exclusive_create_rejects_staged_destination(tmp_path):
+    fs = LocalFileSystem(skip_instance_cache=True)
+    path = tmp_path / "data"
+    with fs.transaction:
+        with fs.open(path, "wb") as f:
+            f.write(b"already staged")
+        with pytest.raises(FileExistsError):
+            fs.open(path, "xb")
+
+    assert path.read_bytes() == b"already staged"
+
+
+def test_transactional_exclusive_create_link_failure_cleans_stage(
+    tmp_path, monkeypatch
+):
+    fs = LocalFileSystem(skip_instance_cache=True)
+    path = tmp_path / "data"
+
+    def link(src, dst):
+        raise OSError(errno.ENOTSUP, "hard links are unsupported")
+
+    monkeypatch.setattr(os, "link", link)
+    with pytest.raises(OSError, match="hard links are unsupported"), fs.transaction:
+        with fs.open(path, "xb") as f:
+            f.write(b"staged")
+
+    assert not list(tmp_path.iterdir())
+    assert fs._transaction is None
+
+
+@pytest.mark.parametrize("mode", ["r+b", "rb+", "r+"])
+@pytest.mark.parametrize("rollback", [False, True], ids=["commit", "discard"])
+def test_transactional_update(tmp_path, mode, rollback):
+    fs = LocalFileSystem(skip_instance_cache=True)
+    path = tmp_path / "data"
+    path.write_bytes(b"abcdef")
+    original_mtime = path.stat().st_mtime_ns
+    contents = "abXYef" if mode == "r+" else b"abXYef"
+
+    with (
+        pytest.raises(RuntimeError, match="discard transaction")
+        if rollback
+        else nullcontext()
+    ):
+        with fs.transaction:
+            with fs.open(path, mode) as f:
+                assert f.tell() == 0
+                f.seek(2)
+                f.write(contents[2:4])
+                f.seek(0)
+                assert f.read() == contents
+            with fs.open(path, "rb") as committed:
+                assert committed.read() == b"abcdef"
+            if rollback:
+                raise RuntimeError("discard transaction")
+
+    assert path.read_bytes() == (b"abcdef" if rollback else b"abXYef")
+    if rollback:
+        assert path.stat().st_mtime_ns == original_mtime
+
+
+@pytest.mark.parametrize("initial_mode", ["wb", "xb"])
+def test_transactional_update_uses_staged_contents(tmp_path, initial_mode):
+    fs = LocalFileSystem(skip_instance_cache=True)
+    path = tmp_path / "data"
+    with fs.transaction:
+        with fs.open(path, initial_mode) as f:
+            f.write(b"staged")
+        with fs.open(path, "r+b") as f:
+            assert f.read() == b"staged"
+            f.seek(0)
+            f.write(b"ST")
+        assert not path.exists()
+
+    assert path.read_bytes() == b"STaged"
+
+
 @pytest.mark.parametrize("mode", ["ab", "a+b"])
 @pytest.mark.parametrize("initial", [None, b"original"], ids=["missing", "existing"])
 @pytest.mark.parametrize("rollback", [False, True], ids=["commit", "discard"])
@@ -778,7 +899,9 @@ def test_same_permissions_with_and_without_transaction(tmpdir):
 
 
 @pytest.mark.skipif(WIN, reason="posix file modes")
-@pytest.mark.parametrize(("mode", "expected"), [("wb", b"new"), ("ab", b"oldnew")])
+@pytest.mark.parametrize(
+    ("mode", "expected"), [("wb", b"new"), ("ab", b"oldnew"), ("r+b", b"new")]
+)
 def test_transaction_keeps_mode_of_existing_file(tmpdir, mode, expected):
     # the commit replaces the file with the temporary one, which used to
     # reset a restrictive mode to the umask default

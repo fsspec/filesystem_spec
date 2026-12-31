@@ -1,4 +1,5 @@
 import datetime
+import errno
 import io
 import logging
 import os
@@ -45,9 +46,10 @@ class LocalFileSystem(AbstractFileSystem):
 
     Notes
     -----
-    Transactional appends stage a copy of the file's contents. Commit replaces
-    the target with the staged file. The last replacement determines the
-    contents when independent writers overlap.
+    Transactional appends and read/write updates stage the file's contents.
+    Commit replaces the target with the staged file. The last replacement
+    determines the contents when independent writers overlap. Exclusive creates
+    publish with a hard link from a temporary file in the destination directory.
     """
 
     root_marker = "/"
@@ -282,7 +284,11 @@ class LocalFileSystem(AbstractFileSystem):
         path = self._strip_protocol(path)
         if self.auto_mkdir and ("w" in mode or "x" in mode or "a" in mode):
             self.makedirs(self._parent(path), exist_ok=True)
-        return LocalFileOpener(path, mode, fs=self, **kwargs)
+        f = LocalFileOpener(path, mode, fs=self, **kwargs)
+        # The shared open() queues deferred writes but skips modes containing r.
+        if "r" in mode and f.writable() and not f.autocommit:
+            self.transaction.files.append(f)
+        return f
 
     def touch(self, path, truncate=True, **kwargs):
         path = self._strip_protocol(path)
@@ -465,7 +471,7 @@ class LocalFileOpener(io.IOBase):
 
     def _open(self):
         if self.f is None or self.f.closed:
-            if self.autocommit or ("w" not in self.mode and "a" not in self.mode):
+            if self.autocommit or not self.writable():
                 self.f = open(self.path, mode=self.mode)
                 if self.compression:
                     compress = compr[self.compression]
@@ -479,29 +485,41 @@ class LocalFileOpener(io.IOBase):
 
     def _open_transactional(self):
         transaction = getattr(self.fs, "_transaction", None)
-        if isinstance(transaction, _LocalTransaction) and self.fs._intrans:
-            target = self._transaction_target()
-            previous = transaction.staged.get(target)
-            if "a" in self.mode and previous is not None:
-                if not previous.closed:
-                    previous.flush()
-                self.f = open(previous.temp, mode=self.mode)
-                # Publish the shared stage only after earlier handles close.
-                self.temp, previous.temp = previous.temp, None
-            else:
-                self._stage_file()
-            transaction.staged[target] = self
+        active = isinstance(transaction, _LocalTransaction) and self.fs._intrans
+        target = self._transaction_target() if active else None
+        previous = transaction.staged.get(target) if active else None
+        self._exclusive_create = "x" in self.mode
+        if self._exclusive_create and (previous is not None or osp.lexists(self.path)):
+            raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), self.path)
+
+        if previous is not None and ("a" in self.mode or "r" in self.mode):
+            if not previous.closed:
+                previous.flush()
+            self.f = open(previous.temp, mode=self.mode)
+            # Publish the shared stage only after earlier handles close.
+            self.temp, previous.temp = previous.temp, None
+            self._exclusive_create = previous._exclusive_create
         else:
             self._stage_file()
+        if active:
+            transaction.staged[target] = self
 
     def _stage_file(self):
-        fd, name = tempfile.mkstemp()
+        if self._exclusive_create:
+            # Linking at commit requires the stage to be on the target volume.
+            parent = osp.realpath(osp.dirname(self.path))
+            fd, name = tempfile.mkstemp(prefix=".fsspec-", dir=parent)
+        else:
+            fd, name = tempfile.mkstemp()
         os.close(fd)  # use a normal buffered file
         try:
-            if "a" in self.mode:
+            if "r" in self.mode:
+                with open(self.path, "r+b") as src, open(name, "wb") as dst:
+                    shutil.copyfileobj(src, dst)
+            elif "a" in self.mode:
                 with suppress(FileNotFoundError):
                     shutil.copyfile(self.path, name)
-            self.f = open(name, mode=self.mode)
+            self.f = open(name, mode=self.mode.replace("x", "w"))
         except BaseException:
             with suppress(OSError):
                 os.remove(name)
@@ -552,6 +570,14 @@ class LocalFileOpener(io.IOBase):
             self.f.close()
         if self.temp is None:
             return
+        if self._exclusive_create:
+            mask = 0o666
+            os.chmod(self.temp, mask & ~get_umask(mask))
+            # Publish atomically without replacing a destination created meanwhile.
+            os.link(self.temp, self.path)
+            os.remove(self.temp)
+            self.temp = None
+            return
         try:
             # The temporary file replaces the target, so an existing file would
             # otherwise lose its mode (a 0o600 file became 0o644); keep it, as
@@ -590,7 +616,7 @@ class LocalFileOpener(io.IOBase):
         return True
 
     def writable(self) -> bool:
-        return "r" not in self.mode
+        return "r" not in self.mode or "+" in self.mode
 
     def read(self, *args, **kwargs):
         return self.f.read(*args, **kwargs)
