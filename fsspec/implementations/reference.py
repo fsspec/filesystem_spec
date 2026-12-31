@@ -1234,6 +1234,10 @@ class ReferenceFileSystem(AsyncFileSystem):
         return [o["name"] for o in out]
 
     def exists(self, path, **kwargs):  # overwrite auto-sync version
+        # A dict lookup avoids scanning every key for an implied directory.
+        # For lazy references, membership can require reading a Parquet file.
+        if isinstance(self.references, dict):
+            return self.isfile(path) or self.isdir(path)
         return self.isdir(path) or self.isfile(path)
 
     def isdir(self, path):  # overwrite auto-sync version
