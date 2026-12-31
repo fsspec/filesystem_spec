@@ -150,12 +150,14 @@ class LocalFileSystem(AbstractFileSystem):
         path = self._strip_protocol(path)
         return os.path.isdir(path)
 
-    def get_file(self, path1, path2, callback=None, **kwargs):
-        if isfilelike(path2):
-            with open(self._strip_protocol(path1), "rb") as f:
-                shutil.copyfileobj(f, path2)
-        else:
-            return self.cp_file(path1, path2, **kwargs)
+    def get_file(self, path1, path2=None, callback=None, outfile=None, **kwargs):
+        if outfile is None:
+            if not isfilelike(path2):
+                return self.cp_file(path1, path2, **kwargs)
+            outfile = path2
+
+        with open(self._strip_protocol(path1), "rb") as f:
+            shutil.copyfileobj(f, outfile)
 
     def put_file(self, path1, path2, callback=None, mode="overwrite", **kwargs):
         if mode == "create" and self.exists(path2):

@@ -26,6 +26,9 @@ Enhancements
 
 Fixes
 
+- Honor a caller-owned ``outfile`` in ``LocalFileSystem.get_file`` even when a
+  destination path is supplied (#1841).
+
 - Honor encoding, error handling and newline options in cached batch text reads,
   closing earlier readers if opening the batch fails.
 
