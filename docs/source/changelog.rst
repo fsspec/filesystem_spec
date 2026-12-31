@@ -26,6 +26,10 @@ Enhancements
 
 Fixes
 
+- Stage local appends, read/write updates, and exclusive creates until commit.
+  Reopening a path for append or update uses earlier staged writes, and an
+  exclusive create fails if the destination appears before commit.
+
 - Honor encoding, error handling and newline options in cached batch text reads,
   closing earlier readers if opening the batch fails.
 
