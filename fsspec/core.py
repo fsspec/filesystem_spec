@@ -759,11 +759,7 @@ def _expand_paths(path, name_function, num):
 
 
 class PickleableTextIOWrapper(io.TextIOWrapper):
-    """TextIOWrapper cannot be pickled. This solves it.
-
-    Requires that ``buffer`` be pickleable, which all instances of
-    AbstractBufferedFile are.
-    """
+    """Text reader that can be pickled with a seekable, pickleable buffer."""
 
     def __init__(
         self,
@@ -777,5 +773,16 @@ class PickleableTextIOWrapper(io.TextIOWrapper):
         self.args = buffer, encoding, errors, newline, line_buffering, write_through
         super().__init__(*self.args)
 
+    def __reduce_ex__(self, protocol):
+        # TextIOWrapper rejects pickling before pickle can call __reduce__.
+        return self.__reduce__()
+
     def __reduce__(self):
-        return PickleableTextIOWrapper, self.args
+        if self.writable():
+            raise TypeError("Cannot pickle a writable text file")
+        # The buffer may have read ahead. Save the text position, including
+        # decoder and newline state, and restore it on the new wrapper.
+        return PickleableTextIOWrapper, self.args, self.tell()
+
+    def __setstate__(self, position):
+        self.seek(position)
