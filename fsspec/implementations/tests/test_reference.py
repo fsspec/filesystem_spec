@@ -139,6 +139,36 @@ def test_ls(server):
     }
 
 
+def test_exists_known_files_does_not_scan_references():
+    refs = {f"data/{i}": ["memory://source", i * 4, 4] for i in range(64)}
+    fs = ReferenceFileSystem(refs)
+    scans = 0
+
+    class CountedReferences(dict):
+        def __iter__(self):
+            nonlocal scans
+            scans += 1
+            return super().__iter__()
+
+    fs.references = CountedReferences(fs.references)
+    assert all(fs.exists(key) for key in refs)
+    assert scans == 0
+    assert fs.exists("data")
+    assert not fs.exists("data/missing")
+
+
+def test_exists_lazy_directory_skips_chunk_lookup(m, monkeypatch):
+    refs = LazyReferenceMapper.create("memory://refs.parquet", fs=m)
+    refs["group/data/.zarray"] = b"{}"
+    fs = ReferenceFileSystem(refs, fs=m)
+
+    def fail(key):
+        raise AssertionError(f"unexpected lazy lookup for {key}")
+
+    monkeypatch.setattr(refs, "_load_one_key", fail)
+    assert fs.exists("group/data")
+
+
 def test_nested_dirs_ls():
     # issue #1430
     refs = {"a": "A", "B/C/b": "B", "B/C/d": "d", "B/_": "_"}

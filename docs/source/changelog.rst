@@ -6,6 +6,9 @@ Dev
 
 Enhancements
 
+- Avoid scanning all references when ``ReferenceFileSystem.exists`` finds a
+  file in a dictionary-backed reference set.
+
 - Strip the protocol from ``LocalFileSystem`` paths without building every
   prefix on each call, so ``ls`` and other local path operations are faster.
 
