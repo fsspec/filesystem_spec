@@ -26,6 +26,10 @@ Enhancements
 
 Fixes
 
+- Preserve the read position when pickling a seekable text reader with a
+  pickleable buffer. Reject pickling open text writers to avoid losing
+  buffered writes (#2709).
+
 - Honor encoding, error handling and newline options in cached batch text reads,
   closing earlier readers if opening the batch fails.
 

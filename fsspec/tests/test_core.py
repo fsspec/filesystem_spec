@@ -398,6 +398,13 @@ def test_pickle_open_text_reader(tmp_path, m, protocol):
         assert f.read() == "café\nlast"
 
 
+def test_pickle_text_reader_with_writable_buffer():
+    with fsspec.open("data:,first%0Alast", "rt") as f:
+        assert f.readline() == "first\n"
+        with pickle.loads(pickle.dumps(f)) as restored:
+            assert restored.read() == "last"
+
+
 def test_pickle_open_text_writer(m):
     with fsspec.open("memory://data.txt", "wt") as f:
         with pytest.raises(TypeError, match="writable"):
