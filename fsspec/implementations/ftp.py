@@ -1,4 +1,5 @@
 import os
+import re
 import ssl
 import uuid
 import warnings
@@ -436,12 +437,16 @@ class FTPFile(AbstractBufferedFile):
         return True
 
 
+_WINDOWS_LIST = re.compile(
+    r"(\d{2}-\d{2}-(?:\d{4}|\d{2})) +(\d{2}:\d{2}[AP]M) +(\d+|<DIR>) +(\S.*)", re.ASCII
+)
+
+
 def _mlsd2(ftp, path="."):
     """
     Fall back to using `dir` instead of `mlsd` if not supported.
 
-    This parses a Linux style `ls -l` response to `dir`, but the response may
-    be platform dependent.
+    Parse Unix `ls -l` and Windows listings with two- or four-digit years.
 
     Parameters
     ----------
@@ -453,6 +458,19 @@ def _mlsd2(ftp, path="."):
     minfo = []
     ftp.dir(path, lines.append)
     for line in lines:
+        if match := _WINDOWS_LIST.fullmatch(line):
+            date, time, size, name = match.groups()
+            if name in (".", ".."):
+                continue
+            is_dir = size == "<DIR>"
+            details = {
+                "modify": f"{date} {time}",
+                "size": "0" if is_dir else size,
+                "type": "dir" if is_dir else "file",
+            }
+            minfo.append((name, details))
+            continue
+
         split_line = line.split(maxsplit=8)
         if len(split_line) < 9:
             continue
