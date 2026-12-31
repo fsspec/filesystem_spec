@@ -242,6 +242,13 @@ def async_gen_wrapper(func, obj=None):
                 yield sync(self.loop, gen.__anext__)
             except StopAsyncIteration:
                 break
+            except GeneratorExit:
+                # Explicit close must run the async generator's cleanup on
+                # its IO loop, even if the caller still holds a reference.
+                sync_teardown(
+                    self.loop, gen.aclose, description="async generator close"
+                )
+                raise
 
     return wrapper
 
