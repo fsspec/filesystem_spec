@@ -236,6 +236,27 @@ def test_async_gen():
         list(gen)
 
 
+def test_async_gen_wrapper_closes_source_on_early_exit():
+    fs = fsspec.asyn.AsyncFileSystem()
+    closed = []
+
+    async def entries():
+        try:
+            yield "first"
+            yield "second"
+        finally:
+            await asyncio.sleep(0)
+            closed.append(asyncio.get_running_loop())
+
+    # Keep the source alive so garbage collection cannot close it for us.
+    source = entries()
+    walk = fsspec.asyn.async_gen_wrapper(lambda: source, obj=fs)()
+    assert next(walk) == "first"
+    assert not closed
+    walk.close()
+    assert closed == [fs.loop]
+
+
 def test_when_sync_methods_are_disabled():
     class TestFS(fsspec.asyn.AsyncFileSystem):
         mirror_sync_methods = False

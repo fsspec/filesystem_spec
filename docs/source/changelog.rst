@@ -26,6 +26,9 @@ Enhancements
 
 Fixes
 
+- Forward ``close()`` on a synchronous ``walk`` iterator to the underlying
+  async generator so it can release resources before the walk finishes.
+
 - Honor encoding, error handling and newline options in cached batch text reads,
   closing earlier readers if opening the batch fails.
 
