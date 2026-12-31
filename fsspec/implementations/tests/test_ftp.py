@@ -414,24 +414,25 @@ def test_mlsd2_parses_filename_with_spaces():
     assert out[2][1]["size"] == "100"
 
 
-def test_mlsd2_parses_windows_listing():
+@pytest.mark.parametrize("year", ["20", "2020"])
+def test_mlsd2_parses_windows_listing(year):
     ftp = _FakeDirFTP(
         [
-            "09-27-20  08:55AM             56006477 Address Points.zip",
-            "10-06-20  12:08PM                  857 Area 12 Final GIS Data 2020.zip",
-            "10-07-20  01:30PM       <DIR>          Map   data",
+            f"09-27-{year}  08:55AM             56006477 Address Points.zip",
+            f"10-06-{year}  12:08PM                  857 Area 12 Final GIS Data 2020.zip",
+            f"10-07-{year}  01:30PM       <DIR>          Map   data",
         ]
     )
     assert _mlsd2(ftp, "/data") == [
         (
             "Address Points.zip",
-            {"modify": "09-27-20 08:55AM", "size": "56006477", "type": "file"},
+            {"modify": f"09-27-{year} 08:55AM", "size": "56006477", "type": "file"},
         ),
         (
             "Area 12 Final GIS Data 2020.zip",
-            {"modify": "10-06-20 12:08PM", "size": "857", "type": "file"},
+            {"modify": f"10-06-{year} 12:08PM", "size": "857", "type": "file"},
         ),
-        ("Map   data", {"modify": "10-07-20 01:30PM", "size": "0", "type": "dir"}),
+        ("Map   data", {"modify": f"10-07-{year} 01:30PM", "size": "0", "type": "dir"}),
     ]
 
 

@@ -438,7 +438,7 @@ class FTPFile(AbstractBufferedFile):
 
 
 _WINDOWS_LIST = re.compile(
-    r"(\d{2}-\d{2}-\d{2}) +(\d{2}:\d{2}[AP]M) +(\d+|<DIR>) +(\S.*)", re.ASCII
+    r"(\d{2}-\d{2}-(?:\d{4}|\d{2})) +(\d{2}:\d{2}[AP]M) +(\d+|<DIR>) +(\S.*)", re.ASCII
 )
 
 
@@ -446,7 +446,7 @@ def _mlsd2(ftp, path="."):
     """
     Fall back to using `dir` instead of `mlsd` if not supported.
 
-    Parse Unix `ls -l` and Windows `MM-DD-YY HH:MMAM` style listings.
+    Parse Unix `ls -l` and Windows listings with two- or four-digit years.
 
     Parameters
     ----------
