@@ -122,7 +122,11 @@ class OpenFile:
             if "b" not in self.mode:
                 # assume, for example, that 'r' is equivalent to 'rt' as in builtin
                 f = PickleableTextIOWrapper(
-                    f, encoding=self.encoding, errors=self.errors, newline=self.newline
+                    f,
+                    encoding=self.encoding,
+                    errors=self.errors,
+                    newline=self.newline,
+                    read_only=mode == "rb",
                 )
                 self.fobjects.append(f)
         except BaseException:
@@ -759,11 +763,7 @@ def _expand_paths(path, name_function, num):
 
 
 class PickleableTextIOWrapper(io.TextIOWrapper):
-    """TextIOWrapper cannot be pickled. This solves it.
-
-    Requires that ``buffer`` be pickleable, which all instances of
-    AbstractBufferedFile are.
-    """
+    """Text reader that can be pickled with a seekable, pickleable buffer."""
 
     def __init__(
         self,
@@ -773,9 +773,23 @@ class PickleableTextIOWrapper(io.TextIOWrapper):
         newline=None,
         line_buffering=False,
         write_through=False,
+        read_only=None,
     ):
         self.args = buffer, encoding, errors, newline, line_buffering, write_through
         super().__init__(*self.args)
+        # Some read-only opens (e.g. data URLs) return a writable BytesIO.
+        self._read_only = not self.writable() if read_only is None else read_only
+
+    def __reduce_ex__(self, protocol):
+        # TextIOWrapper rejects pickling before pickle can call __reduce__.
+        return self.__reduce__()
 
     def __reduce__(self):
-        return PickleableTextIOWrapper, self.args
+        if not self._read_only:
+            raise TypeError("Cannot pickle a writable text file")
+        # The buffer may have read ahead. Save the text position, including
+        # decoder and newline state, and restore it on the new wrapper.
+        return PickleableTextIOWrapper, (*self.args, self._read_only), self.tell()
+
+    def __setstate__(self, position):
+        self.seek(position)

@@ -384,6 +384,33 @@ def test_openfile_pickle_newline():
     assert test.newline == restored.newline
 
 
+@pytest.mark.parametrize("protocol", ["file", "memory"])
+def test_pickle_open_text_reader(tmp_path, m, protocol):
+    path = tmp_path / "data.txt" if protocol == "file" else "memory://data.txt"
+    with fsspec.open(path, "wb") as f:
+        f.write("first\rcafé\r\nlast".encode())
+
+    with fsspec.open(path, "rt", encoding="utf-8") as f:
+        assert f.readline() == "first\n"
+        with pickle.loads(pickle.dumps(f)) as restored:
+            assert restored.tell() == f.tell()
+            assert restored.read() == "café\nlast"
+        assert f.read() == "café\nlast"
+
+
+def test_pickle_text_reader_with_writable_buffer():
+    with fsspec.open("data:,first%0Alast", "rt") as f:
+        assert f.readline() == "first\n"
+        with pickle.loads(pickle.dumps(f)) as restored:
+            assert restored.read() == "last"
+
+
+def test_pickle_open_text_writer(m):
+    with fsspec.open("memory://data.txt", "wt") as f:
+        with pytest.raises(TypeError, match="writable"):
+            pickle.dumps(f)
+
+
 def test_pickle_after_open_open():
     of = fsspec.open(__file__, mode="rt")
     test = of.open()
