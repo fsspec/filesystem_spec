@@ -311,6 +311,22 @@ def test_get_file_source_paths(tmp_path, source_kind, file_like, data):
         assert target.read_bytes() == data
 
 
+@pytest.mark.parametrize("supply_path", [False, True])
+def test_get_file_outfile(tmp_path, supply_path):
+    source = tmp_path / "source.bin"
+    data = b"\x00binary\xff\n"
+    source.write_bytes(data)
+    unused = tmp_path / "unused.bin"
+    outfile = BytesIO()
+    args = (unused,) if supply_path else ()
+
+    LocalFileSystem().get_file(source, *args, outfile=outfile)
+
+    assert not outfile.closed
+    assert outfile.getvalue() == data
+    assert not unused.exists()
+
+
 def test_isfile():
     fs = LocalFileSystem()
     with filetexts(files, mode="b"):
