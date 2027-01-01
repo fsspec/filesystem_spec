@@ -116,7 +116,16 @@ def _retry_after(exc):
         return None
 
 
-async def _with_retries(attempt, fs, label):
+def _url_for_log(url):
+    """``url`` without the values of its user info, query and fragment.
+
+    Those can hold credentials, e.g. the signature of a presigned URL.
+    """
+    url = re.sub(r"(?<=://)[^/?#]*@", "", str(url))
+    return re.sub(r"([?#]).+", r"\1...", url, flags=re.DOTALL)
+
+
+async def _with_retries(attempt, fs, url, note=""):
     """Await ``attempt()``, repeating it on transient failures.
 
     ``attempt`` is a zero-argument coroutine function covering the whole
@@ -127,6 +136,9 @@ async def _with_retries(attempt, fs, label):
     doubles from ``retry_wait`` on each retry, jittered. Either way the wait
     is capped at ``_RETRY_MAX_WAIT`` seconds. Non-retryable errors and the
     final failure propagate unchanged.
+
+    ``url`` and ``note`` only name the request in the warning logged before
+    each retry.
     """
     retries = fs.retries
     for n in range(retries + 1):
@@ -141,12 +153,18 @@ async def _with_retries(attempt, fs, label):
             if delay is None:
                 delay = fs.retry_wait * 2**n * (0.5 + random.random())
             delay = min(_RETRY_MAX_WAIT, delay)
+            # Not the exception itself: its repr has all request headers,
+            # including Authorization, and its message can have the full URL.
+            reason = type(exc).__name__
+            if isinstance(exc, aiohttp.ClientResponseError):
+                reason = f"{reason} {exc.status}"
             logger.warning(
-                "%s: attempt %d/%d failed (%r); retrying in %.1fs",
-                label,
+                "%s%s: attempt %d/%d failed (%s); retrying in %.1fs",
+                _url_for_log(url),
+                note,
                 n + 1,
                 retries + 1,
-                exc,
+                reason,
                 delay,
             )
             await asyncio.sleep(delay)
@@ -987,7 +1005,9 @@ class HTTPFile(AbstractBufferedFile):
                     out = b"".join(out)[: end - start]
                 return out
 
-        return await _with_retries(_once, self.fs, f"{self.url} ({headers['Range']})")
+        return await _with_retries(
+            _once, self.fs, self.url, note=f" ({headers['Range']})"
+        )
 
     _fetch_range = sync_wrapper(async_fetch_range)
 
