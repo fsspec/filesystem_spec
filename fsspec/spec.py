@@ -1175,6 +1175,7 @@ class AbstractFileSystem(metaclass=_Cached):
             )
 
             lpath = stringify_path(lpath)
+            rpath = stringify_path(rpath)
             source_is_str = isinstance(lpath, str)
             if source_is_str:
                 lpath = make_path_posix(lpath)
@@ -1253,6 +1254,7 @@ class AbstractFileSystem(metaclass=_Cached):
             from .implementations.local import trailing_sep
 
             path1 = stringify_path(path1)
+            path2 = stringify_path(path2)
             source_is_str = isinstance(path1, str)
             paths1 = self.expand_path(
                 path1, recursive=recursive, maxdepth=maxdepth, **kwargs

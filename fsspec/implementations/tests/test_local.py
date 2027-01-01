@@ -1719,6 +1719,25 @@ class _SourcePathLike:
         return str(self.path)
 
 
+@pytest.mark.parametrize("method", ["copy", "put"])
+@pytest.mark.parametrize("path_type", [str, Path, _SourcePathLike])
+@pytest.mark.parametrize("target_is_dir", [False, True])
+def test_pathlike_destination(tmp_path, method, path_type, target_is_dir):
+    source = tmp_path / "records.jsonl"
+    data = b'{"id":1}\n{"id":2}\n'
+    source.write_bytes(data)
+    target = tmp_path / "prepared"
+    if target_is_dir:
+        target.mkdir()
+    fs = LocalFileSystem()
+
+    getattr(fs, method)(source, path_type(target))
+
+    expected = target / source.name if target_is_dir else target
+    assert expected.read_bytes() == data
+    assert source.read_bytes() == data
+
+
 @pytest.mark.parametrize("method", ["copy", "get", "put"])
 @pytest.mark.parametrize("path_type", [str, Path, _SourcePathLike])
 @pytest.mark.parametrize("target_exists", [False, True])

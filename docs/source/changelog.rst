@@ -26,6 +26,9 @@ Enhancements
 
 Fixes
 
+- Accept scalar PathLike destinations in synchronous ``copy`` and ``put``
+  instead of treating them as destination lists.
+
 - Honor encoding, error handling and newline options in cached batch text reads,
   closing earlier readers if opening the batch fails.
 
