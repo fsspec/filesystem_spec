@@ -1365,6 +1365,44 @@ def test_retry_backoff_sequence(server, reset_faults, monkeypatch):
     assert _gets() == 4
 
 
+@pytest.mark.parametrize(
+    "fault,reason",
+    [
+        ({"fail_status": "503"}, "ClientResponseError 503"),
+        ({"short_body": "true"}, "ClientPayloadError"),
+    ],
+)
+def test_retry_warning_without_credentials(
+    server, reset_files, reset_faults, caplog, fault, reason
+):
+    path = f"{_REALFILE_PATH}?sig=secret-query"
+    HTTPTestHandler.dynamic_files[path] = data
+    url = server.address.replace("://", "://user:secret-password@") + path
+    fs = _retry_fs({"X-Api-Key": "secret-header", **fault})
+    with caplog.at_level("WARNING", logger="fsspec.http"):
+        with fs.open(url) as f:
+            assert f.read(len(data)) == data
+    (message,) = caplog.messages
+    assert message.startswith(
+        f"{server.realfile}?... (bytes=0-{len(data) - 1}): "
+        f"attempt 1/4 failed ({reason}); retrying in "
+    )
+
+
+@pytest.mark.parametrize(
+    "url,expected",
+    [
+        ("https://host:8080/a/b@c", "https://host:8080/a/b@c"),
+        ("https://user:p@ss@host/a?b=c d\ne", "https://host/a?..."),
+        ("https://user@host/a#token", "https://host/a#..."),
+        ("https://host?next=https://u:p@other/", "https://host?..."),
+        ("/relative/to/base_url?sig=x", "/relative/to/base_url?..."),
+    ],
+)
+def test_url_for_log(url, expected):
+    assert fsspec.implementations.http._url_for_log(url) == expected
+
+
 def test_retry_option_validation():
     with pytest.raises(ValueError):
         fsspec.filesystem("http", retries=-1, skip_instance_cache=True)
