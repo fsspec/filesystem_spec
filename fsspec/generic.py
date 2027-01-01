@@ -405,6 +405,20 @@ class GenericFileSystem(AsyncFileSystem):
         else:
             return fs.pipe_file(path, value, **kwargs)
 
+    async def _rm_file(self, path, **kwargs):
+        fs = _resolve_fs(path, self.method, storage_options=self.st_opts)
+        if fs.async_impl:
+            return await fs._rm_file(path, **kwargs)
+        return fs.rm_file(path, **kwargs)
+
+    async def _rmdir(self, path):
+        fs = _resolve_fs(path, self.method, storage_options=self.st_opts)
+        if fs.async_impl and hasattr(fs, "_rmdir"):
+            return await fs._rmdir(path)
+        return fs.rmdir(path)
+
+    rmdir = sync_wrapper(_rmdir)
+
     async def _rm(self, url, **kwargs):
         urls = url
         if isinstance(urls, str):

@@ -492,6 +492,66 @@ def test_mv_batch_keeps_unchanged_source(m, same_source):
     assert not m.exists("/batch/b")
 
 
+@pytest.mark.parametrize("kwargs", [{}, {"recursive": True, "maxdepth": 1}])
+def test_mv_batch_treats_source_paths_literally(m, kwargs):
+    m.pipe({"/src/part[1]": b"chosen", "/src/part1": b"unrelated"})
+
+    m.mv(["/src/part[1]"], ["/dst/part"], **kwargs)
+
+    assert m.cat_file("/dst/part") == b"chosen"
+    assert m.cat_file("/src/part1") == b"unrelated"
+    assert not m.exists("/src/part[1]")
+
+
+def test_mv_batch_keeps_literal_files_under_an_implicit_directory(m):
+    m.pipe_file("/src/file[1]", b"data")
+
+    m.mv(["/src", "/src/file[1]"], ["/dst", "/dst/file[1]"])
+
+    assert m.cat_file("/dst/file[1]") == b"data"
+    assert not m.exists("/src")
+
+
+@pytest.mark.parametrize(
+    "sources, targets",
+    [
+        (["/a[0]", "/b"], ["/c", "memory:///a[0]"]),
+        (["/a[0]", "/b"], ["/a[0]", "memory:///a[0]"]),
+        (["/a[0]", "memory:///a[0]"], ["memory:///a[0]", "/c"]),
+        (["/a[0]", "/b"], ["/c", "memory:///c"]),
+    ],
+)
+def test_mv_batch_rejects_overlapping_paths_before_copy(m, sources, targets):
+    m.pipe({"/a[0]": b"A", "/b": b"B"})
+
+    with pytest.raises(ValueError, match="overlap"):
+        m.mv(sources, targets)
+
+    assert m.cat_file("/a[0]") == b"A"
+    assert m.cat_file("/b") == b"B"
+    assert not m.exists("/c")
+
+
+def test_mv_batch_literal_invalid_depth(m):
+    m.pipe_file("/file[1]", b"data")
+
+    with pytest.raises(ValueError, match="maxdepth"):
+        m.mv(["/file[1]"], ["/dest"], recursive=True, maxdepth=0)
+
+    assert m.exists("/file[1]")
+    assert not m.exists("/dest")
+
+
+def test_mv_batch_literal_keeps_unlisted_children(m):
+    m.pipe({"/src/file[1]": b"chosen", "/src/sub/keep": b"keep"})
+
+    m.mv(["/src", "/src/file[1]"], ["/dst", "/dst/file"], recursive=True, maxdepth=1)
+
+    assert m.cat_file("/dst/file") == b"chosen"
+    assert m.cat_file("/src/sub/keep") == b"keep"
+    assert not m.exists("/src/file[1]")
+
+
 def test_mv_recursive_propagates_cp_file_errors(m, monkeypatch):
     m.mkdir("src")
     m.touch("src/file.txt")

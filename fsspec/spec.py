@@ -1380,28 +1380,52 @@ class AbstractFileSystem(metaclass=_Cached):
         if same:
             logger.debug("%s mv: The paths are the same, so no files were moved.", self)
         else:
+            paths = None
+            literal = False
             if isinstance(path1, list) and isinstance(path2, list):
-                # Omit no-op pairs from both the copy and the source cleanup.
-                moves = [
-                    (source, target)
-                    for source, target in zip(path1, path2, strict=True)
-                    if self._strip_protocol(source) != self._strip_protocol(target)
-                ]
+                # No-op pairs still identify paths that must not be overwritten
+                # or removed, even though they need no copy or cleanup.
+                moves = []
+                pairs = set()
+                for source, target in zip(path1, path2, strict=True):
+                    src = self._strip_protocol(source)
+                    dst = self._strip_protocol(target)
+                    pairs.add((src, dst))
+                    if src != dst:
+                        moves.append((source, target))
                 if not moves:
                     return
-                sources, targets = zip(*moves)
-                path1, path2 = list(sources), list(targets)
-            if recursive and maxdepth is not None:
+                path1, path2 = map(list, zip(*moves))
+                # copy() treats paired paths literally. Expanding part[1] in
+                # rm() would delete part1 instead of the file we copied.
+                literal = any(has_magic(src) for src, _ in pairs)
+                if literal:
+                    sources = {src for src, _ in pairs}
+                    targets = {dst for _, dst in pairs}
+                    # Each destination must have one source, and no move may
+                    # write to another source or remove another destination.
+                    if len(targets) != len(pairs) or any(
+                        src != dst and (src in targets or dst in sources)
+                        for src, dst in pairs
+                    ):
+                        raise ValueError("Batch move paths overlap")
+            if literal:
+                paths = self.expand_path(path1, maxdepth=maxdepth, assume_literal=True)
+            elif recursive and maxdepth is not None:
                 # copy only reaches maxdepth, so only remove what it copied
                 paths = self.expand_path(path1, recursive=True, maxdepth=maxdepth)
+            if paths is not None:
                 dirs = [p for p in paths if self.isdir(p)]
                 files = [p for p in paths if p not in dirs]
             # explicitly raise exception to prevent data corruption
             self.copy(
                 path1, path2, recursive=recursive, maxdepth=maxdepth, on_error="raise"
             )
-            if recursive and maxdepth is not None:
-                if files:
+            if paths is not None:
+                if literal:
+                    for path in files:
+                        self.rm_file(path)
+                elif files:
                     self.rm(files)
                 # a directory still holding files deeper than maxdepth is kept
                 for p in reversed(dirs):

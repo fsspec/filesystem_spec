@@ -35,6 +35,29 @@ def test_touch_rm(m):
     assert not m.exists("dir")
 
 
+@pytest.mark.parametrize("wrapped", [False, True])
+def test_mv_batch_literal_source(m, monkeypatch, wrapped):
+    m.mkdir("/empty")
+    m.pipe({"/src/part[1]": b"chosen", "/src/part1": b"unrelated"})
+    if wrapped:
+        backend = AsyncFileSystemWrapper(fs=m, asynchronous=True)
+        monkeypatch.setitem(fsspec.generic._generic_fs, "memory", backend)
+    fs = GenericFileSystem(default_method="generic" if wrapped else "current")
+    sources = ["memory:///src/part[1]", "memory:///empty"]
+    targets = ["memory:///dst/part", "memory:///moved"]
+
+    with pytest.raises(NotImplementedError, match="rsync"):
+        fs.mv(sources, targets, recursive=True)
+    assert not m.exists("/dst/part")
+
+    fs.mv(sources, targets)
+    assert m.cat_file("/dst/part") == b"chosen"
+    assert m.cat_file("/src/part1") == b"unrelated"
+    assert not m.exists("/src/part[1]")
+    assert m.isdir("/moved")
+    assert not m.exists("/empty")
+
+
 def test_cp_async_to_sync(server, m):
     fsspec.filesystem("http", headers={"give_length": "true", "head_ok": "true"})
     fs = fsspec.filesystem("generic", default_method="current")
