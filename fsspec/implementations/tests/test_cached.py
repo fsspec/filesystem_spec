@@ -2256,6 +2256,41 @@ def test_simplecache_cat_ranges_downloads_uncached(tmp_path):
     assert len(os.listdir(tmp_path)) == 2
 
 
+@pytest.mark.parametrize("target_protocol", ["file", "memory"])
+@pytest.mark.parametrize("warm_cache", [False, True])
+def test_simplecache_cat_ranges_normalizes_paths(
+    tmp_path, m, target_protocol, warm_cache
+):
+    target = fsspec.filesystem("file") if target_protocol == "file" else m
+    path = (
+        target._strip_protocol(str(tmp_path / "data.jsonl"))
+        if target_protocol == "file"
+        else "/cat_ranges/data.jsonl"
+    )
+    url = target.unstrip_protocol(path)
+    target.pipe_file(path, b"0123456789")
+    fs = fsspec.filesystem(
+        "simplecache", fs=target, cache_storage=str(tmp_path / "cache")
+    )
+    if warm_cache:
+        with fs.open(url, "rb") as f:
+            assert f.read() == b"0123456789"
+    else:
+        assert fs.cat_ranges([url], [0], [2], on_error="raise") == [b"01"]
+
+    # Qualified and stripped paths must share the copy populated by either API,
+    # even when the original dataset file is no longer available.
+    target.rm_file(path)
+    assert fs.cat_ranges([url, path, url], [2, 5, 8], [5, 8, 10], on_error="raise") == [
+        b"234",
+        b"567",
+        b"89",
+    ]
+    with fs.open(url, "rb") as f:
+        assert f.read() == b"0123456789"
+    assert len(list((tmp_path / "cache").iterdir())) == 1
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("protocol", ["filecache", "simplecache"])
 async def test_async_cat_ranges_downloads_uncached(tmp_path, protocol):

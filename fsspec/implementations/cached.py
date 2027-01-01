@@ -1146,6 +1146,7 @@ class SimpleCacheFileSystem(WholeFileCacheFileSystem):
         self, paths, starts, ends, max_gap=None, on_error="return", **kwargs
     ):
         logger.debug("cat ranges %s", paths)
+        paths = [self._strip_protocol(p) for p in paths]
         lpaths, rpaths, download = self._local_paths_for_ranges(paths)
         if download:
             _atomic_get(self.fs, rpaths, download, callback=self.callback)
