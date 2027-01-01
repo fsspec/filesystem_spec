@@ -26,6 +26,9 @@ Enhancements
 
 Fixes
 
+- Reuse the same simplecache file for qualified and stripped paths in
+  synchronous ``cat_ranges`` calls and ordinary file opens.
+
 - Honor encoding, error handling and newline options in cached batch text reads,
   closing earlier readers if opening the batch fails.
 
