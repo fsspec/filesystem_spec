@@ -56,6 +56,11 @@ Fixes
   name form a pattern. To copy such a file by its literal name, pass both paths
   as lists, e.g. ``fs.copy(["/share/a[1].txt"], ["/share/b.txt"])``.
 
+- Give each ``SMBFileSystem`` its own smbclient connection cache, so instances for
+  the same server with different credentials no longer share a session (#2006).
+  Pass ``use_global_cache=True`` to keep using sessions registered directly with
+  ``smbclient.register_session``.
+
 - Handle a single Path in the asynchronous methods like its string
   form, as the synchronous methods do
 
