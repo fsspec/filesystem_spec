@@ -34,16 +34,21 @@ class AbstractArchiveFileSystem(AbstractFileSystem):
         ----------
         paths: Iterable of path strings
         """
-        if len(paths) == 0:
-            return set()
-
+        all_dirnames = set()
         dirnames = {self._parent(path) for path in paths} - {self.root_marker}
-        return dirnames | self._all_dirnames(dirnames)
+        while dirnames:
+            all_dirnames.update(dirnames)
+            dirnames = (
+                {self._parent(path) for path in dirnames}
+                - {self.root_marker}
+                - all_dirnames
+            )
+        return all_dirnames
 
     def info(self, path, **kwargs):
         self._get_dirs()
         path = self._strip_protocol(path)
-        if path in {"", "/"} and self.dir_cache:
+        if path in {"", "/"}:
             return {"name": "", "type": "directory", "size": 0}
         if path in self.dir_cache:
             return self.dir_cache[path]

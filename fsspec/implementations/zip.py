@@ -75,11 +75,17 @@ class ZipFileSystem(AbstractArchiveFileSystem):
             compresslevel=compresslevel,
         )
         self.dir_cache = None
+        self._members = None
 
     @classmethod
     def _strip_protocol(cls, path):
         # zip file paths are always relative to the archive root
-        return super()._strip_protocol(path).lstrip("/")
+        return cls._normalize_path(super()._strip_protocol(path))
+
+    @staticmethod
+    def _normalize_path(path):
+        # Do not resolve '..': it can be part of a literal archive member name.
+        return "/".join(part for part in path.split("/") if part not in ("", "."))
 
     def __del__(self):
         if hasattr(self, "zip"):
@@ -94,29 +100,35 @@ class ZipFileSystem(AbstractArchiveFileSystem):
         if isinstance(self.of, fsspec.core.OpenFile):
             self.of.close()
 
+    def _get_members(self):
+        if self._members is None or self.mode != "r":
+            # Members such as "./dir/file" or "/file" are listed and opened by
+            # their normalized name; an explicit "./" entry is the root itself.
+            members = {}
+            for z in self.zip.infolist():
+                name = self._normalize_path(z.filename)
+                if name:
+                    members[name] = z
+            self._members = members
+        return self._members
+
     def _get_dirs(self):
         if self.dir_cache is None or self.mode in set("wa"):
-            # when writing, dir_cache is always in the ZipFile's attributes,
-            # not read from the file.
-            files = self.zip.infolist()
+            members = self._get_members()
             self.dir_cache = {
-                dirname.rstrip("/"): {
-                    "name": dirname.rstrip("/"),
-                    "size": 0,
-                    "type": "directory",
-                }
-                for dirname in self._all_dirnames(self.zip.namelist())
+                dirname: {"name": dirname, "size": 0, "type": "directory"}
+                for dirname in self._all_dirnames(members)
             }
-            for z in files:
+            for name, z in members.items():
                 f = {s: getattr(z, s, None) for s in zipfile.ZipInfo.__slots__}
                 f.update(
                     {
-                        "name": z.filename.rstrip("/"),
+                        "name": name,
                         "size": z.file_size,
                         "type": ("directory" if z.is_dir() else "file"),
                     }
                 )
-                self.dir_cache[f["name"]] = f
+                self.dir_cache[name] = f
 
     def pipe_file(self, path, value, mode="overwrite", **kwargs):
         # override upstream, because we know the exact file size in this case
@@ -145,31 +157,56 @@ class ZipFileSystem(AbstractArchiveFileSystem):
             raise FileNotFoundError(path)
         if "r" in self.mode and "w" in mode:
             raise OSError("ZipFS can only be open for reading or writing, not both")
+        member = path
+        direct_read = False
+        if "r" in mode:
+            # A known read-only member needs no directory catalog. Keep
+            # the normal info lookup for subclasses and protocol aliases.
+            direct_read = (
+                type(self) is ZipFileSystem
+                and self.mode == "r"
+                and self.dir_cache is None
+                and not path.startswith(self.protocol + "::")
+            )
+            if direct_read:
+                members = self._get_members()
+            else:
+                self._get_dirs()
+                members = self._members
+            member = members.get(path, path)
+            if isinstance(member, zipfile.ZipInfo) and member.is_dir():
+                raise IsADirectoryError(path)
         try:
-            out = self.zip.open(path, mode.strip("b"), force_zip64=self.force_zip_64)
+            out = self.zip.open(member, mode.strip("b"), force_zip64=self.force_zip_64)
         except KeyError as exc:
             # zipfile reports a missing member as KeyError; fsspec callers,
             # including FSMap's missing_exceptions, expect FileNotFoundError.
             raise self._not_a_file(path) from exc
         if "r" in mode:
-            info = self.info(path)
-            out.size = info["size"]
-            out.name = info["name"]
+            if direct_read and isinstance(member, zipfile.ZipInfo):
+                out.size = member.file_size
+                out.name = path
+            else:
+                info = self.info(path)
+                out.size = info["size"]
+                out.name = info["name"]
         return out
 
     def find(self, path, maxdepth=None, withdirs=False, detail=False, **kwargs):
         if maxdepth is not None and maxdepth < 1:
             raise ValueError("maxdepth must be at least 1")
 
-        def to_parts(_path: str):
-            return list(filter(None, _path.replace("\\", "/").split("/")))
+        def find_path(_path: str):
+            # Preserve the separator aliases used by find without changing
+            # the original cache keys returned to callers.
+            return "/".join(filter(None, _path.replace("\\", "/").split("/")))
 
         if not isinstance(path, str):
             path = str(path)
 
         path = self._strip_protocol(path)
-        path_parts = to_parts(path)
-        path_depth = len(path_parts)
+        normalized = find_path(path)
+        prefix = normalized + "/"
 
         self._get_dirs()
 
@@ -181,11 +218,11 @@ class ZipFileSystem(AbstractArchiveFileSystem):
             return result if detail else [path]
 
         for file_path, file_info in self.dir_cache.items():
-            if len(file_parts := to_parts(file_path)) < path_depth or any(
-                a != b for a, b in zip(path_parts, file_parts)
-            ):
-                # skip parent folders and mismatching paths
-                continue
+            if normalized:
+                # Ordinary cache keys are already normalized by _get_dirs().
+                candidate = find_path(file_path) if "\\" in file_path else file_path
+                if candidate != normalized and not candidate.startswith(prefix):
+                    continue
 
             if file_info["type"] == "directory":
                 if withdirs and file_path not in result:
@@ -196,6 +233,7 @@ class ZipFileSystem(AbstractArchiveFileSystem):
                 result[file_path] = file_info if detail else None
 
         if maxdepth:
+            path_depth = normalized.count("/") + bool(normalized)
             result = {
                 k: v for k, v in result.items() if k.count("/") < maxdepth + path_depth
             }

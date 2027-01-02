@@ -172,7 +172,8 @@ class SMBFileSystem(AbstractFileSystem):
         # will be equal to `wait`. For any number of retries the last wait time will be
         # equal to `wait` and for retries>2 the first wait time will be equal to `wait / factor`.
         wait_times = iter(
-            factor ** (n / n_waits - 1) * wait_time for n in range(0, n_waits + 1)
+            factor ** (n / n_waits - 1) * wait_time if n_waits else wait_time
+            for n in range(0, n_waits + 1)
         )
 
         for attempt in range(self.register_session_retries + 1):
@@ -322,8 +323,11 @@ class SMBFileSystem(AbstractFileSystem):
             **kwargs,
         )
 
-    def copy(self, path1, path2, **kwargs):
-        """Copy within two locations in the same filesystem"""
+    def cp_file(self, path1, path2, **kwargs):
+        """Copy a file on the server, or create the folder for a copied folder"""
+        if self.isdir(path1):
+            self.makedirs(path2, exist_ok=True)
+            return
         wpath1 = _as_unc_path(self.host, path1)
         wpath2 = _as_unc_path(self.host, path2)
         if self.auto_mkdir:
@@ -397,9 +401,6 @@ class SMBFileOpener:
     def discard(self):
         """Remove the temp file on failure."""
         smbclient.remove(self.temp, port=self.port)
-
-    def __fspath__(self):
-        return self.path
 
     def __iter__(self):
         return self.smbfile.__iter__()
