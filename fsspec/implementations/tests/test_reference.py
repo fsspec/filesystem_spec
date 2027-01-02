@@ -284,6 +284,46 @@ def test_defaults(server):
     assert fs.cat("b") == data[:5]
 
 
+def test_default_target_batch(m):
+    m.pipe("/data", b"abcdef")
+    refs = {"part": (None, 1, 3), "inline": b"xyz", "other": ["memory:///data", 4, 2]}
+    fs = ReferenceFileSystem(refs, target="memory:///data", fs={"memory": m})
+
+    assert fs.cat(list(refs)) == {key: fs.cat_file(key) for key in refs}
+    assert fs.cat("part") == b"bcd"
+
+
+@pytest.mark.asyncio
+async def test_default_target_whole_file(m):
+    m.pipe("/data", b"abcdef")
+    fs = ReferenceFileSystem({"whole": [None]}, target="memory:///data", fs=m)
+
+    assert fs.size("whole") == 6
+    assert (await fs._info("whole"))["size"] == 6
+    assert fs.cat("whole") == b"abcdef"
+
+
+def test_default_target_protocol(m):
+    m.pipe("/data", b"abcdef")
+    fs = ReferenceFileSystem({"part": [None, 1, 3]}, target="memory:///data")
+
+    assert fs.cat_file("part") == b"bcd"
+    assert fs.cat(["part"]) == {"part": b"bcd"}
+
+
+def test_default_target_with_templates(m):
+    m.pipe("/data", b"abcdef")
+    m.pipe("/other", b"xyz")
+    refs = {
+        "version": 1,
+        "templates": {"source": "memory:///other"},
+        "refs": {"part": [None, 1, 3], "other": ["{{source}}"]},
+    }
+    fs = ReferenceFileSystem(refs, target="memory:///data", fs=m)
+
+    assert fs.cat(["part", "other"]) == {"part": b"bcd", "other": b"xyz"}
+
+
 jdata = """{
     "metadata": {
         ".zattrs": {
