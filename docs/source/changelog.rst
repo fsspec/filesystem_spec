@@ -26,6 +26,9 @@ Enhancements
 
 Fixes
 
+- Zero-fill memory files when truncating past the end, preserving the positions
+  of all open handles.
+
 - Honor encoding, error handling and newline options in cached batch text reads,
   closing earlier readers if opening the batch fails.
 
