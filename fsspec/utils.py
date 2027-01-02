@@ -380,6 +380,8 @@ def make_instance(
 def common_prefix(paths: Iterable[str]) -> str:
     """For a list of paths, find the shortest prefix common to all"""
     parts = [p.split("/") for p in paths]
+    if not parts:
+        return ""
     lmax = min(len(p) for p in parts)
     end = 0
     for i in range(lmax):
