@@ -76,18 +76,21 @@ def _decode_inline(part):
     return part
 
 
-def _prot_in_references(path, references):
-    ref = references.get(path)
-    if isinstance(ref, (list, tuple)) and isinstance(ref[0], str):
-        return split_protocol(ref[0])[0] if ref[0] else ref[0]
+def _reference_url(ref, target):
+    return target if ref[0] is None else ref[0]
 
 
-def _protocol_groups(paths, references):
+def _protocol_groups(paths, references, target):
     if isinstance(paths, str):
-        return {_prot_in_references(paths, references): [paths]}
+        paths = [paths]
     out = {}
     for path in paths:
-        protocol = _prot_in_references(path, references)
+        ref = references.get(path)
+        protocol = None
+        if isinstance(ref, (list, tuple)):
+            url = _reference_url(ref, target)
+            if isinstance(url, str):
+                protocol = split_protocol(url)[0] if url else url
         out.setdefault(protocol, []).append(path)
     return out
 
@@ -802,6 +805,11 @@ class ReferenceFileSystem(AsyncFileSystem):
                         # only use first remote URL
                         break
 
+        if remote_protocol is None and target:
+            protocol, _ = split_protocol(target)
+            if protocol and protocol not in self.fss:
+                self.fss[protocol] = filesystem(protocol, **(remote_options or {}))
+
         if remote_protocol and remote_protocol not in self.fss:
             fs = filesystem(remote_protocol, **(remote_options or {}))
             self.fss[remote_protocol] = fs
@@ -832,12 +840,12 @@ class ReferenceFileSystem(AsyncFileSystem):
             logger.debug(f"Reference: {path}, type bytes")
             return _inline_data(part), None, None
 
+        url = _reference_url(part, self.target)
         if len(part) == 1:
             logger.debug(f"Reference: {path}, whole file => {part}")
-            url = part[0]
             start1, end1 = start, end
         else:
-            url, start0, size = part
+            _, start0, size = part
             logger.debug(f"Reference: {path} => {url}, offset {start0}, size {size}")
             end0 = start0 + size
 
@@ -857,8 +865,6 @@ class ReferenceFileSystem(AsyncFileSystem):
                     end1 = max(end0 + end, start0)
             else:
                 end1 = end0
-        if url is None:
-            url = self.target
         return url, start1, end1
 
     async def _cat_file(self, path, start=None, end=None, **kwargs):
@@ -939,7 +945,7 @@ class ReferenceFileSystem(AsyncFileSystem):
         if isinstance(path, list) and (recursive or any("*" in p for p in path)):
             raise NotImplementedError
         # TODO: if references is lazy, pre-fetch all paths in batch before access
-        proto_dict = _protocol_groups(path, self.references)
+        proto_dict = _protocol_groups(path, self.references, self.target)
         out = {}
         for proto, paths in proto_dict.items():
             fs = self.fss[proto]
@@ -1078,7 +1084,7 @@ class ReferenceFileSystem(AsyncFileSystem):
                 self.references[k] = json.dumps(v)
             elif self.templates:
                 u = v[0]
-                if "{{" in u:
+                if u is not None and "{{" in u:
                     if self.simple_templates:
                         u = (
                             u.replace("{{", "{")
@@ -1295,8 +1301,9 @@ class ReferenceFileSystem(AsyncFileSystem):
                 return {"name": path, "type": "directory", "size": 0}
         if out0[0]["size"] is None:
             # if this is a whole remote file, update size using remote FS
-            prot, _ = split_protocol(self.references[path][0])
-            out0[0]["size"] = self.fss[prot].size(self.references[path][0])
+            url = _reference_url(self.references[path], self.target)
+            prot, _ = split_protocol(url)
+            out0[0]["size"] = self.fss[prot].size(url)
         return out0[0]
 
     async def _info(self, path, **kwargs):
@@ -1304,12 +1311,13 @@ class ReferenceFileSystem(AsyncFileSystem):
         if isinstance(out, (list, tuple)) and len(out) == 1:
             # whole remote file: the size must come from the remote FS, which
             # cannot be called synchronously from inside the event loop
-            prot, _ = split_protocol(out[0])
+            url = _reference_url(out, self.target)
+            prot, _ = split_protocol(url)
             fs = self.fss[prot]
             if fs.async_impl:
-                size = await fs._size(out[0])
+                size = await fs._size(url)
             else:
-                size = fs.size(out[0])
+                size = fs.size(url)
             return {"name": path, "type": "file", "size": size}
         return self.info(path)  # calls fast sync code
 
