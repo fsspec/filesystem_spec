@@ -55,6 +55,13 @@ class SMBFileSystem(AbstractFileSystem):
     Note: if using this with the ``open`` or ``open_files``, with full URLs,
     there is no way to tell if a path is relative, so all paths are assumed
     to be absolute.
+
+    Note: smbclient keeps its connections in a cache shared by the whole process
+    and looks them up by host and port, not by user. To keep instances with
+    different credentials apart, each instance uses its own cache, and so its own
+    connection, unless ``use_global_cache`` is set. That connection stays open
+    until the process ends. To close it earlier, when no file is open, use
+    ``smbclient.reset_connection_cache(connection_cache=fs.connection_cache)``.
     """
 
     protocol = "smb"
@@ -73,6 +80,7 @@ class SMBFileSystem(AbstractFileSystem):
         register_session_retry_wait=1,
         register_session_retry_factor=10,
         auto_mkdir=False,
+        use_global_cache=False,
         **kwargs,
     ):
         """
@@ -110,7 +118,8 @@ class SMBFileSystem(AbstractFileSystem):
         register_session_retries: int
             Number of retries to register a session with the server. Retries are not performed
             for authentication errors, as they are considered as invalid credentials and not network
-            issues. If set to negative value, no register attempts will be performed.
+            issues. If set to negative value, no register attempts will be performed, and
+            sessions come from the global connection cache of smbclient.
         register_session_retry_wait: int
             Time in seconds to wait between each retry. Number must be non-negative.
         register_session_retry_factor: int
@@ -124,6 +133,11 @@ class SMBFileSystem(AbstractFileSystem):
             Whether, when opening a file, the directory containing it should
             be created (if it doesn't already exist). This is assumed by pyarrow
             and zarr-python code.
+        use_global_cache: bool
+            Whether to use the global connection cache of smbclient instead of one
+            that belongs to this instance. Set this to use a session registered
+            with ``smbclient.register_session``. Operations may then run with the
+            credentials of any other user of that cache for the same host and port.
         """
         super().__init__(**kwargs)
         self.host = host
@@ -147,11 +161,31 @@ class SMBFileSystem(AbstractFileSystem):
             )
         self.register_session_retry_factor = register_session_retry_factor
         self.auto_mkdir = auto_mkdir
-        self._connect()
+        # None selects the global cache of smbclient. Without a session of our own,
+        # the caller must have registered one there.
+        use_global_cache = use_global_cache or register_session_retries < 0
+        self.connection_cache = None if use_global_cache else {}
+        try:
+            self._connect()
+        except Exception:
+            if self.connection_cache:
+                # The server was reached, but nobody else can close this connection
+                smbclient.reset_connection_cache(
+                    fail_on_error=False, connection_cache=self.connection_cache
+                )
+            raise
 
     @property
     def _port(self):
         return 445 if self.port is None else self.port
+
+    def _smb_kwargs(self, **kwargs):
+        """Arguments for any smbclient call, so that it uses our own connection"""
+        return {
+            "port": self._port,
+            "connection_cache": self.connection_cache,
+            **kwargs,
+        }
 
     def _connect(self):
         import time
@@ -182,9 +216,9 @@ class SMBFileSystem(AbstractFileSystem):
                     self.host,
                     username=self.username,
                     password=self.password,
-                    port=self._port,
                     encrypt=self.encrypt,
                     connection_timeout=self.timeout,
+                    **self._smb_kwargs(),
                 )
                 return
             except (
@@ -231,23 +265,23 @@ class SMBFileSystem(AbstractFileSystem):
     def mkdir(self, path, create_parents=True, **kwargs):
         wpath = _as_unc_path(self.host, path)
         if create_parents:
-            smbclient.makedirs(wpath, exist_ok=False, port=self._port, **kwargs)
+            smbclient.makedirs(wpath, exist_ok=False, **self._smb_kwargs(**kwargs))
         else:
-            smbclient.mkdir(wpath, port=self._port, **kwargs)
+            smbclient.mkdir(wpath, **self._smb_kwargs(**kwargs))
 
     def makedirs(self, path, exist_ok=False):
         if _share_has_path(path):
             wpath = _as_unc_path(self.host, path)
-            smbclient.makedirs(wpath, exist_ok=exist_ok, port=self._port)
+            smbclient.makedirs(wpath, exist_ok=exist_ok, **self._smb_kwargs())
 
     def rmdir(self, path):
         if _share_has_path(path):
             wpath = _as_unc_path(self.host, path)
-            smbclient.rmdir(wpath, port=self._port)
+            smbclient.rmdir(wpath, **self._smb_kwargs())
 
     def info(self, path, **kwargs):
         wpath = _as_unc_path(self.host, path)
-        stats = smbclient.stat(wpath, port=self._port, **kwargs)
+        stats = smbclient.stat(wpath, **self._smb_kwargs(**kwargs))
         if S_ISDIR(stats.st_mode):
             stype = "directory"
         elif S_ISLNK(stats.st_mode):
@@ -268,18 +302,18 @@ class SMBFileSystem(AbstractFileSystem):
     def created(self, path):
         """Return the created timestamp of a file as a datetime.datetime"""
         wpath = _as_unc_path(self.host, path)
-        stats = smbclient.stat(wpath, port=self._port)
+        stats = smbclient.stat(wpath, **self._smb_kwargs())
         return datetime.datetime.fromtimestamp(stats.st_ctime, tz=datetime.UTC)
 
     def modified(self, path):
         """Return the modified timestamp of a file as a datetime.datetime"""
         wpath = _as_unc_path(self.host, path)
-        stats = smbclient.stat(wpath, port=self._port)
+        stats = smbclient.stat(wpath, **self._smb_kwargs())
         return datetime.datetime.fromtimestamp(stats.st_mtime, tz=datetime.UTC)
 
     def ls(self, path, detail=True, **kwargs):
         unc = _as_unc_path(self.host, path)
-        listed = smbclient.listdir(unc, port=self._port, **kwargs)
+        listed = smbclient.listdir(unc, **self._smb_kwargs(**kwargs))
         dirs = ["/".join([path.rstrip("/"), p]) for p in listed]
         if detail:
             dirs = [self.info(d) for d in dirs]
@@ -312,15 +346,14 @@ class SMBFileSystem(AbstractFileSystem):
         if "w" in mode and autocommit is False:
             temp = _as_temp_path(self.host, path, self.temppath)
             return SMBFileOpener(
-                wpath, temp, mode, port=self._port, block_size=bls, **kwargs
+                wpath, temp, mode, block_size=bls, **self._smb_kwargs(**kwargs)
             )
         return smbclient.open_file(
             wpath,
             mode,
             buffering=bls,
             share_access=share_access,
-            port=self._port,
-            **kwargs,
+            **self._smb_kwargs(**kwargs),
         )
 
     def cp_file(self, path1, path2, **kwargs):
@@ -332,21 +365,21 @@ class SMBFileSystem(AbstractFileSystem):
         wpath2 = _as_unc_path(self.host, path2)
         if self.auto_mkdir:
             self.makedirs(self._parent(path2), exist_ok=True)
-        smbclient.copyfile(wpath1, wpath2, port=self._port, **kwargs)
+        smbclient.copyfile(wpath1, wpath2, **self._smb_kwargs(**kwargs))
 
     def _rm(self, path):
         if _share_has_path(path):
             wpath = _as_unc_path(self.host, path)
-            stats = smbclient.stat(wpath, port=self._port)
+            stats = smbclient.stat(wpath, **self._smb_kwargs())
             if S_ISDIR(stats.st_mode):
-                smbclient.rmdir(wpath, port=self._port)
+                smbclient.rmdir(wpath, **self._smb_kwargs())
             else:
-                smbclient.remove(wpath, port=self._port)
+                smbclient.remove(wpath, **self._smb_kwargs())
 
     def mv(self, path1, path2, recursive=None, maxdepth=None, **kwargs):
         wpath1 = _as_unc_path(self.host, path1)
         wpath2 = _as_unc_path(self.host, path2)
-        smbclient.rename(wpath1, wpath2, port=self._port, **kwargs)
+        smbclient.rename(wpath1, wpath2, **self._smb_kwargs(**kwargs))
 
 
 def _as_unc_path(host, path):
@@ -372,7 +405,16 @@ def _share_has_path(path):
 class SMBFileOpener:
     """writes to remote temporary file, move on commit"""
 
-    def __init__(self, path, temp, mode, port=445, block_size=-1, **kwargs):
+    def __init__(
+        self,
+        path,
+        temp,
+        mode,
+        port=445,
+        block_size=-1,
+        connection_cache=None,
+        **kwargs,
+    ):
         self.path = path
         self.temp = temp
         self.mode = mode
@@ -381,6 +423,7 @@ class SMBFileOpener:
         self.smbfile = None
         self._incontext = False
         self.port = port
+        self.connection_cache = connection_cache
         self._open()
 
     def _open(self):
@@ -390,17 +433,25 @@ class SMBFileOpener:
                 self.mode,
                 port=self.port,
                 buffering=self.block_size,
+                connection_cache=self.connection_cache,
                 **self.kwargs,
             )
 
     def commit(self):
         """Move temp file to definitive on success."""
         # TODO: use transaction support in SMB protocol
-        smbclient.replace(self.temp, self.path, port=self.port)
+        smbclient.replace(
+            self.temp,
+            self.path,
+            port=self.port,
+            connection_cache=self.connection_cache,
+        )
 
     def discard(self):
         """Remove the temp file on failure."""
-        smbclient.remove(self.temp, port=self.port)
+        smbclient.remove(
+            self.temp, port=self.port, connection_cache=self.connection_cache
+        )
 
     def __iter__(self):
         return self.smbfile.__iter__()

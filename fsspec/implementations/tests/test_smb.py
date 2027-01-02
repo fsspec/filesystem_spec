@@ -288,6 +288,186 @@ def test_session_registration_retries_network_value_error(session_registration):
     sleep.assert_called_once_with(1)
 
 
+@pytest.fixture
+def smbclient_calls(monkeypatch, session_registration):
+    """Replace the smbclient functions in use, and give the calls made to them"""
+    calls = Mock()
+    for name in [
+        "copyfile",
+        "listdir",
+        "makedirs",
+        "mkdir",
+        "open_file",
+        "remove",
+        "rename",
+        "replace",
+        "rmdir",
+        "stat",
+    ]:
+        monkeypatch.setattr(f"smbclient.{name}", getattr(calls, name))
+    calls.listdir.return_value = ["file"]
+    calls.stat.return_value = os.stat(__file__)
+    calls.open_file.return_value.closed = False
+    return calls
+
+
+def _write_in_transaction(fs, commit):
+    fs.start_transaction()
+    fs.open("/share/file", "wb")
+    fs.transaction.complete(commit=commit)
+
+
+@pytest.mark.parametrize(
+    "operation, expected",
+    [
+        (lambda fs: fs.mkdir("/share/a/b"), {"makedirs"}),
+        (lambda fs: fs.mkdir("/share/a", create_parents=False), {"mkdir"}),
+        (lambda fs: fs.makedirs("/share/a/b", exist_ok=True), {"makedirs"}),
+        (lambda fs: fs.rmdir("/share/a"), {"rmdir"}),
+        (lambda fs: fs.info("/share/file"), {"stat"}),
+        (lambda fs: fs.created("/share/file"), {"stat"}),
+        (lambda fs: fs.modified("/share/file"), {"stat"}),
+        (lambda fs: fs.ls("/share"), {"listdir", "stat"}),
+        (lambda fs: fs.open("/share/file", "rb"), {"open_file"}),
+        (lambda fs: fs.cp_file("/share/a", "/share/b"), {"stat", "copyfile"}),
+        (lambda fs: fs._rm("/share/file"), {"stat", "remove"}),
+        (lambda fs: fs.mv("/share/a", "/share/b"), {"rename"}),
+        (lambda fs: _write_in_transaction(fs, True), {"open_file", "replace"}),
+        (lambda fs: _write_in_transaction(fs, False), {"open_file", "remove"}),
+    ],
+)
+@pytest.mark.parametrize(
+    "kwargs, private",
+    [
+        ({}, True),
+        ({"use_global_cache": True}, False),
+        ({"register_session_retries": -1}, False),
+    ],
+)
+def test_connection_cache_in_all_calls(
+    session_registration, smbclient_calls, operation, expected, kwargs, private
+):
+    register, _ = session_registration
+    fs = fsspec.get_filesystem_class("smb")(
+        host="example", port=9999, skip_instance_cache=True, **kwargs
+    )
+    assert (fs.connection_cache is not None) == private
+    operation(fs)
+
+    calls = smbclient_calls.mock_calls
+    assert {name for name, _, _ in calls} == expected
+    for _, _, call_kwargs in calls + register.mock_calls:
+        assert call_kwargs["connection_cache"] is fs.connection_cache
+        assert call_kwargs["port"] == 9999
+
+
+def test_connection_cache_of_directory_removal(smbclient_calls):
+    smbclient_calls.stat.return_value = os.stat(os.path.dirname(__file__))
+    fs = fsspec.get_filesystem_class("smb")(host="example", skip_instance_cache=True)
+    fs._rm("/share/dir")
+    call_kwargs = smbclient_calls.rmdir.call_args.kwargs
+    assert call_kwargs["connection_cache"] is fs.connection_cache
+
+
+@pytest.mark.parametrize("autocommit", [True, False])
+def test_connection_cache_from_caller(smbclient_calls, autocommit):
+    fs = fsspec.get_filesystem_class("smb")(host="example", skip_instance_cache=True)
+    cache = {}
+    fs._open("/share/file", "wb", autocommit=autocommit, connection_cache=cache)
+    assert smbclient_calls.open_file.call_args.kwargs["connection_cache"] is cache
+
+
+@pytest.fixture
+def fake_server(monkeypatch):
+    """Run the real session lookup of smbclient, without a network
+
+    Gives the connections made and the users that opened a share.
+    """
+    from smbprotocol.exceptions import LogonFailure
+
+    connections, users = [], []
+
+    class Connection:
+        def __init__(self, *args, **kwargs):
+            self.transport = Mock(connected=False)
+            self.session_table = {}
+            connections.append(self)
+
+        def connect(self, **kwargs):
+            self.transport.connected = True
+
+        def disconnect(self, *args, **kwargs):
+            self.transport.connected = False
+
+    class Session:
+        def __init__(self, connection, username, password, **kwargs):
+            self.connection = connection
+            self.username = username
+            self.password = password
+            self.tree_connect_table = {}
+
+        def connect(self):
+            if self.password == "wrong":
+                raise LogonFailure()
+            self.connection.session_table[id(self)] = self
+
+    def tree_connect(session, share):
+        users.append(session.username)
+        raise ConnectionAbortedError("no share here")
+
+    monkeypatch.setattr("smbclient._pool._SMB_CONNECTIONS", {})
+    monkeypatch.setattr("smbclient._pool.Connection", Connection)
+    monkeypatch.setattr("smbclient._pool.Session", Session)
+    monkeypatch.setattr("smbclient._pool.TreeConnect", tree_connect)
+    return connections, users
+
+
+def _smb_as(username, password="pass", **kwargs):
+    return fsspec.get_filesystem_class("smb")(
+        host="example",
+        username=username,
+        password=password,
+        skip_instance_cache=True,
+        **kwargs,
+    )
+
+
+def test_instances_do_not_share_sessions(fake_server):
+    _, users = fake_server
+    filesystems = [_smb_as("a"), _smb_as("b"), _smb_as(None)]
+    for fs in filesystems:
+        with pytest.raises(ConnectionAbortedError):
+            fs.ls("/share")
+    assert users == ["a", "b", None]
+
+
+def test_wrong_password_does_not_reuse_session(fake_server):
+    from smbprotocol.exceptions import LogonFailure
+
+    connections, _ = fake_server
+    fs = _smb_as("a")
+    with pytest.raises(LogonFailure):
+        _smb_as("a", password="wrong")
+    # The connection of the failed instance is closed, the other one is not
+    assert [c.transport.connected for c in connections] == [True, False]
+    assert list(fs.connection_cache.values()) == connections[:1]
+
+
+@pytest.mark.parametrize(
+    "kwargs", [{"use_global_cache": True}, {"register_session_retries": -1}]
+)
+def test_global_cache_uses_registered_session(fake_server, kwargs):
+    import smbclient
+
+    connections, users = fake_server
+    smbclient.register_session("example", username="a", password="pass")
+    fs = _smb_as(None, **kwargs)
+    with pytest.raises(ConnectionAbortedError):
+        fs.ls("/share")
+    assert users == ["a"]
+    assert len(connections) == 1
+
+
 @pytest.mark.flaky(max_runs=3, rerun_filter=delay_rerun)
 def test_open_not_pathlike(smb_params):
     fsmb = fsspec.get_filesystem_class("smb")(**smb_params)
