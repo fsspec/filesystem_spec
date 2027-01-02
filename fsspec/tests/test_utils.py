@@ -7,6 +7,7 @@ import time
 from contextlib import nullcontext
 from pathlib import Path, PurePath
 from unittest.mock import Mock
+from urllib.parse import urlparse, urlsplit
 
 import pytest
 
@@ -876,6 +877,17 @@ class _HasPathAttr:
         self.path = "foo"
 
 
+class _UrlObject:
+    """Same interface as pydantic.AnyUrl, which has no geturl()"""
+
+    scheme = "memory"
+    host = "bucket"
+    path = "/key"
+
+    def __str__(self):
+        return "memory://bucket/key"
+
+
 @pytest.mark.parametrize(
     "path,expected",
     [
@@ -885,6 +897,10 @@ class _HasPathAttr:
         (PurePath("foo"), "foo"),
         (_HasFspath(), "foo"),
         (_HasPathAttr(), "foo"),
+        (urlparse("s3://bucket/key?versionId=1"), "s3://bucket/key?versionId=1"),
+        (urlsplit("s3://bucket/key"), "s3://bucket/key"),
+        (urlsplit("dir/key"), "dir/key"),
+        (_UrlObject(), "memory://bucket/key"),
         # passthrough
         (b"bytes", b"bytes"),
         (None, None),
@@ -900,6 +916,14 @@ def test_stringify_path(path, expected):
     path = fsspec.utils.stringify_path(path)
 
     assert path == expected
+
+
+@pytest.mark.parametrize("url", [urlsplit("memory://bucket/key"), _UrlObject()])
+def test_open_url_object(m, url):
+    m.pipe("/bucket/key", b"data")
+
+    with fsspec.open(url) as f:
+        assert f.read() == b"data"
 
 
 @pytest.mark.parametrize(

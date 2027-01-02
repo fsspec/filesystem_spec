@@ -26,6 +26,9 @@ Enhancements
 
 Fixes
 
+- Keep the protocol and host of URL objects, such as ``urllib.parse`` results and
+  pydantic URLs, instead of using only their path (#696).
+
 - Honor encoding, error handling and newline options in cached batch text reads,
   closing earlier readers if opening the batch fails.
 

@@ -353,6 +353,9 @@ def stringify_path(filepath: str | os.PathLike[str] | pathlib.Path) -> str:
     Objects supporting the fspath protocol are coerced according to its
     __fspath__ method.
 
+    URL objects, such as the results of ``urllib.parse.urlsplit`` or pydantic
+    URLs, are converted to the full URL.
+
     For backwards compatibility with older Python version, pathlib.Path
     objects are specially coerced.
 
@@ -363,6 +366,12 @@ def stringify_path(filepath: str | os.PathLike[str] | pathlib.Path) -> str:
         return filepath
     elif hasattr(filepath, "__fspath__"):
         return filepath.__fspath__()
+    elif hasattr(filepath, "geturl"):
+        # urllib.parse results, whose str() is the tuple repr
+        return filepath.geturl()
+    elif hasattr(filepath, "scheme") and hasattr(filepath, "path"):
+        # other URL objects, e.g., pydantic; .path alone lacks the protocol and host
+        return str(filepath)
     elif hasattr(filepath, "path"):
         return filepath.path
     else:
