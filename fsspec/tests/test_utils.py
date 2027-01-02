@@ -379,6 +379,8 @@ def test_infer_storage_options_c(urlpath, expected_path):
 @pytest.mark.parametrize(
     "paths, out",
     (
+        ([], ""),
+        (iter([]), ""),
         (["/more/dir/", "/more/dir/two", "/more/one", "/more/three"], "/more"),
         (["/", "", "/"], ""),
         (["/", "/"], "/"),
@@ -394,6 +396,8 @@ def test_common_prefix(paths, out):
 @pytest.mark.parametrize(
     "paths, other, exists, expected",
     (
+        ([], "/path2", False, []),
+        ([], "/path2", True, []),
         (["/path1"], "/path2", False, ["/path2"]),
         (["path1"], "/path2", False, ["/path2"]),
         (["path1"], "/path2", True, ["/path2/path1"]),
