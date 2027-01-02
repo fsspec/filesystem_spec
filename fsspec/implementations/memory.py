@@ -492,6 +492,15 @@ class MemoryFile(BytesIO):
 
     def truncate(self, size=None):
         size = super().truncate(size)
+        # BytesIO reports the requested size even when it did not grow.
+        # Writing the last byte zero-fills the gap without a padding buffer.
+        if size > self.size:
+            position = self.tell()
+            try:
+                self.seek(size - 1)
+                super().write(b"\x00")
+            finally:
+                self.seek(position)
         self.modified = datetime.now(tz=UTC)
         return size
 

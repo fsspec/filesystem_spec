@@ -871,6 +871,22 @@ def test_handles_observe_truncation_and_zero_fill(m):
     assert m.cat("file") == b"ab\x00\x00\x00X"
 
 
+@pytest.mark.parametrize("size, position", [(6, 1), (None, 6)])
+def test_truncate_extends_shared_buffer_without_moving_handles(m, size, position):
+    m.pipe("file", b"abc")
+    reader = m.open("file", "rb")
+    reader.seek(2)
+    writer = m.open("file", "r+b")
+    writer.seek(position)
+
+    assert writer.truncate(size) == 6
+    assert writer.tell() == position
+    assert reader.tell() == 2
+    assert m.size("file") == 6
+    assert reader.read() == b"c\x00\x00\x00"
+    assert m.cat("file") == b"abc\x00\x00\x00"
+
+
 def test_handle_buffers_share_storage(m):
     m.pipe("file", b"abc")
     reader = m.open("file", "rb")
